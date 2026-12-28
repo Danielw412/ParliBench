@@ -82,7 +82,7 @@ npm run types          # regenerate Worker environment types after config change
 | `migrations/` | Versioned D1 SQL schema and default ranking weights |
 | `scripts/` | Local secrets, demo corpus, admin bootstrap, benchmark runner and harnesses |
 | `tests/` | Vitest statistical tests and real Miniflare/SQLite API tests |
-| `.github/workflows/` | Validation, manual Cloudflare deployment, legacy bookmark redirect |
+| `.github/workflows/` | Validation and a one-time redirect for legacy bookmarks |
 
 On restricted Windows environments, Vite, Wrangler, Vitest, and tsx need permission to spawn their bundled local subprocesses. No external AI access is needed.
 
@@ -90,7 +90,16 @@ On restricted Windows environments, Vite, Wrangler, Vitest, and tsx need permiss
 
 [ParliBench](https://benchmarks.dwng.dev/debate) uses one Cloudflare Worker, `parlibench-api`, with Workers Static Assets and the existing `parlibench` D1 database. Vite builds for `/debate/`. React Router and the browser API client use that same base. The Worker serves client routes, static files and `/debate/api/*`. It also accepts `/api/*` for earlier API clients and the local Vite proxy. Keep this hostname limited to trusted apps because they share a browser origin.
 
-For the existing deployment, use an authenticated Wrangler account with Worker script, D1 and custom domain permissions. Set `CLOUDFLARE_ACCOUNT_ID` when you have access to several accounts. Confirm the zone and D1 ID in [wrangler.jsonc](wrangler.jsonc) before deploying from a clean checkout of main.
+**Push to GitHub to deploy.** Cloudflare Workers Builds is connected to `Danielw412/ParliBench`. The triggers live in the Worker's Settings → Builds. Both run `npm run build` from the repository root.
+
+| Branch | Cloudflare command | Result |
+| --- | --- | --- |
+| `main` | `npx wrangler d1 migrations apply DB --remote && npx wrangler deploy` | Apply pending migrations and publish the site and API together |
+| Other branches | `npx wrangler versions upload` | Upload an inactive version without migrating D1 or changing production traffic |
+
+GitHub Actions runs validation separately. Wait for checks before merging. For a normal release, verify the main build in Cloudflare and check the live health endpoint. Do not deploy again from your terminal.
+
+For manual recovery, use an authenticated Wrangler account with Worker script, D1 and custom domain permissions. Set `CLOUDFLARE_ACCOUNT_ID` when you have access to several accounts. Confirm the zone and D1 ID in [wrangler.jsonc](wrangler.jsonc) before deploying from a clean checkout of main.
 
 ```sh
 npm ci
@@ -104,7 +113,7 @@ The check builds the frontend into `dist` and validates the Worker bundle. Wrang
 
 For a separate installation, create a D1 database, change the binding, domain and allowed origin, and set a random Worker secret of at least 32 characters with `npx wrangler secret put PIN_PEPPER`. Keep the existing secret on upgrades. Changing it invalidates PIN verification. Store other secrets on the Worker as well.
 
-The manual **Deploy ParliBench to Cloudflare** workflow performs the same release with the production environment's `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` secrets. Merging runs validation only. **Redirect old ParliBench bookmarks** is a one-time manual workflow for the former GitHub Pages address. It publishes only a redirect after checking Cloudflare health. Users must sign in again on the new origin.
+**Redirect old ParliBench bookmarks** is a one-time manual workflow for the former GitHub Pages address. It publishes only a redirect after checking Cloudflare health. Users must sign in again on the new origin.
 
 Model generation is a separate authenticated CLI client. To operate on production, set `PARLIBENCH_API=https://benchmarks.dwng.dev/debate/api` on the runner and follow [Run models](#run-models). Keep Codex and Claude Code sessions on the runner.
 
