@@ -1,16 +1,18 @@
 import { rows, one } from './db';
 import { filterSchema } from './validation';
 import { balanceSources, bradleyTerry, preferenceOutcome, wilsonInterval, type Comparison } from './ranking';
-import { activeResponseSQL, METRICS, type Metric, type SystemInfo, type Leaderboard } from '../shared/domain';
+import { activeResponseSQL, METRICS, METRIC_LABELS, TASKS, type Metric, type SystemInfo, type Leaderboard } from '../shared/domain';
 import type { z } from 'zod';
 export type Filters = z.infer<typeof filterSchema>;
 interface VoteRow { id: string; a: string; b: string; overall: number; metrics: string; task: string; category: string; source: 'human' | 'ai'; }
+const cohort = (f: Filters) => f.scope === 'archive' ? '(SELECT * FROM systems WHERE baseline=0)' : 'current_systems';
 export async function comparisonsFor(db: D1Database, f: Filters, userId?: string, pair?: [string,string]) {
   const conditions = [activeResponseSQL('r'), activeResponseSQL('r2'), "(r.task<>'rebuttal' OR r.government_source_response_id=r2.government_source_response_id)"]; const params: string[] = [];
   if (f.category !== 'all') { conditions.push('t.category=?'); params.push(f.category); }
   if (f.task !== 'all') { conditions.push('r.task=?'); params.push(f.task); }
   if (pair) { conditions.push('((r.system_id=? AND r2.system_id=?) OR (r.system_id=? AND r2.system_id=?))'); params.push(pair[0],pair[1],pair[1],pair[0]); }
   const common = `JOIN matchups m ON m.id=ASSIGN_MATCH JOIN responses r ON r.id=m.response_low JOIN responses r2 ON r2.id=m.response_high JOIN topics t ON t.id=r.topic_id`;
+  if (!pair) conditions.push(`r.system_id IN (SELECT id FROM ${cohort(f)}) AND r2.system_id IN (SELECT id FROM ${cohort(f)})`);
   const sources: string[] = []; const values: string[] = [];
   if (userId || f.source !== 'ai') {
     const hc = [...conditions], hp = [...params];
@@ -55,19 +57,19 @@ export async function comparisonsFor(db: D1Database, f: Filters, userId?: string
 }
 export async function leaderboard(db: D1Database, f: Filters, userId?: string): Promise<Leaderboard> {
   const [{ comparisons, sourceWeights, missing_source }, systems] = await Promise.all([
-    comparisonsFor(db, f, userId), rows<SystemInfo>(db, 'SELECT * FROM systems'),
+    comparisonsFor(db, f, userId), rows<SystemInfo>(db, `SELECT * FROM ${cohort(f)}`),
   ]);
   const participating = new Set(comparisons.flatMap(c => [c.a, c.b]));
   const candidates = systems.filter(s => s.active || participating.has(s.id));
   const metadata = new Map(candidates.map(s => [s.id, s]));
-  return { rows: bradleyTerry.fit(candidates.map(s => s.id), comparisons).map(r => ({ ...r, display_name: metadata.get(r.id)!.display_name, provider: metadata.get(r.id)!.provider })),
+  return { baseline: !!systems[0]?.baseline, rows: bradleyTerry.fit(candidates.map(s => s.id), comparisons).map(r => ({ ...r, display_name: metadata.get(r.id)!.display_name, provider: metadata.get(r.id)!.provider, model: metadata.get(r.id)!.model, interface: metadata.get(r.id)!.interface })),
     comparisons: new Set(comparisons.map(c => c.ballot)).size, method: 'Bradley–Terry · regularized · 95% approximate intervals', source_weights: sourceWeights, missing_source };
 }
 export async function headToHead(db: D1Database, a: string, b: string) {
   const sections = [
     { label: 'Overall Preference', metric: 'overall' },
-    ...METRICS.map(metric => ({ label: metric, metric })),
-    ...(['government','opposition','rebuttal'] as const).map(task => ({ label: task, task })),
+    ...METRICS.map(metric => ({ label: metric === 'rebuttal' ? METRIC_LABELS[metric] : metric, metric })),
+    ...TASKS.map(task => ({ label: task, task })),
     ...(['Serious','Informal'] as const).map(category => ({ label: category, category })),
     ...(['human','ai'] as const).map(source => ({ label: source, source })),
   ];

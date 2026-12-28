@@ -1,38 +1,74 @@
 # ParliBench
 
-**Benchmarking AI systems for Parliamentary Debate prep.** A deployable MVP with a React/TypeScript/Vite frontend on GitHub Pages and a Cloudflare Worker backed by D1.
+Compare AI models on parliamentary debate prep. Anyone can read the leaderboard. A judge signs in, reads two anonymous answers to the same motion and chooses the one they would use. Rating individual skills is optional. Scores measure preference for prep material, not tournament wins.
 
-Benchmark model executions and AI judgments are produced externally. An optional server-side Gemini extractor converts recorded case text into derived structured data; it never generates benchmark responses. Local development and deterministic extraction work without any AI credentials.
+The public site opens on human judgments. Use the task tabs to compare Government, Opposition or Rebuttal. The filters also offer AI judgments, combined results, skills, topic categories and previous configurations. Models with no matching votes stay unranked.
 
-## Quick start
+## Run locally
 
-Requires Node.js 22.12+ (Node 24 also works) and npm. All commands run from the repository root.
+Use Node 22.12+ and npm. On a machine with dacq, prefix installs, checks and benchmark runs with `dacq run --`. Leave the development server outside the queue.
 
 ```sh
 npm ci
-npm run setup          # generates the local-only PIN pepper in .dev.vars
-npm run db:migrate     # initializes local D1
-npm run dev            # Vite :5173 and Worker :8787
+npm run setup
+npm run db:migrate
+npm run dev
 ```
 
-In a second terminal:
+Open [ParliBench](http://127.0.0.1:5173). Vite forwards the API to the Worker on port 8787. Choose one starting point.
+
+- **Try the UI** with `npm run db:seed` in a second terminal. Sign in as `demo_debater` with PIN `246810`. This creates four fictional models, four motions and example votes. Keep demo data local. The seed refuses to vote on base models.
+- **Start a benchmark** by registering an account, then running `npm run admin:grant -- YOUR_USERNAME` in a second terminal. Reload the site, open **Admin → Motions** and add a motion, or use a Parli Stack file as shown below. Existing installations can use their current admin account.
+
+## Run models
+
+The Worker manages claims, prompt snapshots, blind matchups and votes. A local command runs the models using the installed Codex and Claude Code CLIs. Sign in to the relevant CLIs on the runner machine first. Running the benchmark uses those accounts' quotas and may incur charges.
 
 ```sh
-npm run db:seed
+npm run bench                             # offline preview when signed out
+export PARLIBENCH_USER=YOUR_USERNAME
+read -rs -p 'Admin PIN: ' PARLIBENCH_PIN
+export PARLIBENCH_PIN
+npm run bench                             # preview using the current catalog
+npm run bench -- --run --limit 2          # first pair on a new two-model benchmark
+npm run bench -- --run                    # fill remaining eligible slots, up to 100
+unset PARLIBENCH_PIN
 ```
 
-Open [the local application](http://127.0.0.1:5173). The Vite development proxy sends `/api` to the local Worker. No frontend environment file is needed locally.
+For a remote Worker, set `PARLIBENCH_API` to its trusted HTTPS URL ending in `/api`. The default is `http://127.0.0.1:8787/api`. A session bearer token in `PARLIBENCH_TOKEN` can replace the username and PIN. The CLI signs out sessions it creates. Keep all credentials out of Git and `VITE_*` variables.
 
-The seed is deliberately fictional: four labeled demo systems, four motions (Serious and Informal), 32 case records, independent Government/Opposition tasks, two fictional AI judges with 96 judgments, and four human demo users with 48 votes each. Both human subgroups are represented. Demo PIN: **246810**, usernames `demo_debater`, `demo_observer`, `demo_debater_two`, and `demo_observer_two`. These are local demonstration accounts, not real people or evaluations. Seeding grants `demo_debater` administrator access locally, because importing the corpus is an administrator action.
+- **One entry per model.** The [defaults](shared/models.ts) are the GPT-6.3 Astra and Claude Opus 5.5 writers from Parli Stack. The first run registers both if no base models exist. After that, the runner uses active base models. Add a versioned ID in **Admin → Models** or repeat `--model` to select specific releases. Use `--sync` instead of `--run` to register without generating. Neither flag is needed for previews.
+- **One protocol.** GPT runs through Codex and Claude through Claude Code at high effort. Each claim gets a fresh temporary directory, the rendered prompt over stdin and a new session with tool restrictions. The runner saves the final message, time and settings through the same validation as manual entry. Provider harnesses still differ in their system instructions and how they interpret effort. There is no fallback to another tested model.
+- **One pass.** The runner rotates through models in a common motion and task order. Open and active answers count as coverage. Run the same command again after adding a motion or model. A scheduler such as cron can invoke it on an authenticated machine. The Worker never starts local processes. Rebuttal waits for a saved template, a frozen Government case and each model's structured Opposition case.
+- **Recovery.** A failed generation releases its claim and stops the batch. An interrupted process can leave an open claim. Review **Admin → Run history** before releasing it. If saving an answer fails, check for a committed response first. The runner saves a private copy under `.bench-pending/` for manual recovery through **Next Run**. These files contain raw answers and prompts.
 
-Seeding is local-only and preserves an existing corpus. Re-running tops up each demo account to 48 votes. `npx tsx scripts/seed.ts --export-only` regenerates the importable [demo corpus](demo/benchmark.json), without contacting any services. The JSON includes fake AI judgments but no user credentials. Importing this corpus remotely is an explicit admin action; never present it as real benchmark evidence.
+## Optional Parli Stack integration
+
+Use files you choose. The dashboard can stay offline. For example, from this checkout with the sibling repository present, preview the motion in a practice fixture.
+
+```sh
+npm run bench -- --parli ../parli-stack/parli-dashboard/test/fixtures/board-opp/fixture.json
+npm run bench -- --writers /path/to/prep-settings.json --parli /path/to/round.json --sync
+```
+
+- `--writers` reads only model IDs from the Government and Opposition writer lists. It deduplicates them across sides, reports unsupported providers and stops if none are compatible. It does not copy effort, research tools, framing choices or agents. Use the flag again on each scheduled run to follow changes without retiring previous releases.
+- Each `--parli` reads a single round, run or fixture JSON object with a top-level `motion`. Motions default to Serious. Add `--informal` for informal motions. Existing motions are matched ignoring case and whitespace. A run covers **all active motions** for the selected models. Only add motions suitable for sharing with judges and providers.
+- Keep collaborative dashboard outputs separate. To measure the benefit of research, multiple writers or human curation, use a separate assisted-prep benchmark on the same frozen motions. Mixing those answers into the base-model leaderboard would make the source of a score difference unclear.
+
+## Upgrading
+
+Apply [migration 0007](migrations/0007_base_models.sql) before deploying the updated Worker. Existing records retain their IDs, prompts and votes. The migration registers GPT-6.3 Astra and Claude Opus 5.5 on existing populated catalogs. Fresh databases start empty. **Registering the first base model switches new runs, Arena and default rankings to base models.** Earlier ballots remain in history and under **Filters → Previous configurations**. Deactivation preserves votes. Use a new ID when the underlying release changes.
+
+The optional Gemini extractor now requires both `GEMINI_API_KEY` and `GEMINI_EXTRACTOR_MODELS`. With no model list, extraction uses the deterministic parser and supports manual correction. No model credentials are needed to browse, judge or test.
+
+See [deployment](#cloudflare-d1-and-worker-deployment), [admin tools](#admin-workflow), [scoring](#ranking-methodology) and the [API](#api-overview) below.
 
 ## Commands and structure
 
 ```sh
 npm run typecheck       # frontend, shared types, Worker, scripts, tests
 npm test               # statistical unit tests + Worker/D1 integration tests
-npm run build          # dist/, including GitHub Pages 404.html and .nojekyll
+npm run build          # dist/ for Workers Static Assets
 npm run build:worker   # Wrangler production bundle dry run; does not deploy
 npm run check          # all of the above
 npm run types          # regenerate Worker environment types after config changes
@@ -44,76 +80,39 @@ npm run types          # regenerate Worker environment types after config change
 | `worker/` | HTTP API, auth, matchmaking, imports, statistics, ranking engine |
 | `shared/` | Metric, task, vote, and API response types |
 | `migrations/` | Versioned D1 SQL schema and default ranking weights |
-| `scripts/` | Local secrets, fake corpus/seed, admin bootstrap, Pages output, deployment configuration |
+| `scripts/` | Local secrets, demo corpus, admin bootstrap, benchmark runner and harnesses |
 | `tests/` | Vitest statistical tests and real Miniflare/SQLite API tests |
-| `.github/workflows/` | Validation, GitHub Pages frontend, manual Worker deployment |
+| `.github/workflows/` | Validation, manual Cloudflare deployment, legacy bookmark redirect |
 
 On restricted Windows environments, Vite, Wrangler, Vitest, and tsx need permission to spawn their bundled local subprocesses. No external AI access is needed.
 
 ## Cloudflare D1 and Worker deployment
 
-The frontend stays on **GitHub Pages**. Cloudflare hosts only the API and D1 database. The configured deployment uses `workers.dev`; a custom backend domain is also supported.
+[ParliBench](https://benchmarks.dwng.dev/debate) uses one Cloudflare Worker, `parlibench-api`, with Workers Static Assets and the existing `parlibench` D1 database. Vite builds for `/debate/`. React Router and the browser API client use that same base. The Worker serves client routes, static files and `/debate/api/*`. It also accepts `/api/*` for earlier API clients and the local Vite proxy. Keep this hostname limited to trusted apps because they share a browser origin.
 
-1. Authenticate with `npx wrangler login`, or provide `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` through the environment. The API token needs Worker script editing, D1 editing, and the permissions needed to bind a Workers custom domain in the selected zone.
-2. Create the database:
+For the existing deployment, use an authenticated Wrangler account with Worker script, D1 and custom domain permissions. Set `CLOUDFLARE_ACCOUNT_ID` when you have access to several accounts. Confirm the zone and D1 ID in [wrangler.jsonc](wrangler.jsonc) before deploying from a clean checkout of main.
 
-   ```sh
-   npx wrangler d1 create parlibench
-   ```
+```sh
+npm ci
+npm run check
+npx wrangler d1 migrations apply parlibench --remote
+npx wrangler deploy
+curl --fail https://benchmarks.dwng.dev/debate/api/health
+```
 
-3. Configure `wrangler.jsonc`. Replace the placeholder database ID with the returned UUID, set `ENVIRONMENT` to `production`, and set `ALLOWED_ORIGINS` to the exact frontend origin, such as `https://danielw412.github.io`. Origins do **not** include `/ParliBench`, a trailing slash, or any other path. Multiple permitted origins may be comma separated. Remove local origins in production.
-4. Add the custom domain, in a Cloudflare-managed zone you control:
+The check builds the frontend into `dist` and validates the Worker bundle. Wrangler uploads both together and provisions the custom domain and TLS. Verify that health reports production and refresh [Arena](https://benchmarks.dwng.dev/debate/arena) directly. Never run the demo seed against production.
 
-   ```json
-   "routes": [{ "pattern": "api.your-domain.com", "custom_domain": true }]
-   ```
+For a separate installation, create a D1 database, change the binding, domain and allowed origin, and set a random Worker secret of at least 32 characters with `npx wrangler secret put PIN_PEPPER`. Keep the existing secret on upgrades. Changing it invalidates PIN verification. Store other secrets on the Worker as well.
 
-   Use a subdomain dedicated to this Worker, without a conflicting DNS record. Cloudflare provisions the domain binding and TLS certificate. The hostname is a deployment input; this repository does not claim ownership of a domain or require `workers.dev`.
-5. Apply migrations, then provision a **cryptographically random secret of at least 32 characters**. Migrations must run before the Worker deploys, because the backend reads `users.is_admin`:
+The manual **Deploy ParliBench to Cloudflare** workflow performs the same release with the production environment's `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` secrets. Merging runs validation only. **Redirect old ParliBench bookmarks** is a one-time manual workflow for the former GitHub Pages address. It publishes only a redirect after checking Cloudflare health. Users must sign in again on the new origin.
 
-   ```sh
-   npx wrangler d1 migrations apply parlibench --remote
-   npx wrangler secret put PIN_PEPPER
-   npm run deploy:worker
-   ```
-
-   If the Worker does not yet exist when adding the secret, Wrangler can create it; otherwise deploy once, add the secret, then deploy again. Authentication fails closed until the pepper is configured. Do not reuse local demo secrets in production. Back up the PIN pepper securely: changing it invalidates existing PIN verification, and there is deliberately no recovery flow.
-
-   Upgrading from the retired admin-key release: the migration promotes the founding account, after which `npx wrangler secret delete ADMIN_SECRET` removes the unused secret from the Worker. Delete the matching GitHub environment secret too. Nothing reads it once this version is deployed.
-6. Verify `https://api.your-domain.com/api/health` returns `status: "ok"` and `generation: false`.
-
-Alternatively, set `D1_DATABASE_ID`, `BACKEND_DOMAIN`, and `FRONTEND_ORIGIN` as environment variables and run `node scripts/configure-production.mjs`. This validates inputs and writes those deployment values into `wrangler.jsonc`. Keep separate working copies or restore local configuration before returning to local development.
-
-For GitHub Actions backend deployment, create a `production` environment and configure:
-
-| Kind | Name | Value |
-| --- | --- | --- |
-| Secret | `CLOUDFLARE_API_TOKEN` | Scoped deployment token |
-| Secret | `CLOUDFLARE_ACCOUNT_ID` | Cloudflare account ID |
-| Secret | `PIN_PEPPER` | Dedicated random PIN pepper |
-| Variable | `D1_DATABASE_ID` | Created D1 UUID |
-| Variable | `BACKEND_DOMAIN` | `api.your-domain.com` |
-| Variable | `FRONTEND_ORIGIN` | `https://danielw412.github.io`, or the custom Pages origin |
-
-Run **Deploy Cloudflare backend** manually. It runs checks, configures the domain, applies migrations, and deploys the Worker and secrets. The workflow never seeds production automatically. Add GitHub environment protection rules if your deployment process requires review.
-
-Reference: [Cloudflare custom domains](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/) and [D1 migrations](https://developers.cloudflare.com/d1/reference/migrations/).
-
-## GitHub Pages frontend deployment
-
-1. In repository Settings → Pages, choose **GitHub Actions** as the build source.
-2. Set repository variable **`VITE_API_URL`** to the full API base, e.g. `https://api.your-domain.com/api`. This is public configuration, not a secret. A production build without it shows an explicit configuration error; it never silently falls back to fake API results.
-3. Push to `main` or run **Deploy frontend to GitHub Pages** manually. The workflow tests the app, obtains the repository/custom-domain base path from `actions/configure-pages`, builds, and deploys `dist`.
-
-For this repository, the default URL is `https://danielw412.github.io/ParliBench/`. The build base becomes `/ParliBench/`, and React Router uses the same basename. For a custom Pages domain the base is `/`. `dist/404.html` is a copy of the built SPA shell with base-prefixed assets, so refreshing `/ParliBench/arena` or `/ParliBench/profile/alice` loads the application correctly. GitHub Pages still returns HTTP 404 for such direct navigation; this is the static host’s limitation, while the app itself renders the correct route. Links inside the SPA use normal client-side navigation. `.nojekyll` prevents asset processing.
-
-For a manual frontend build, copy `.env.example` to `.env.local` and set `VITE_API_URL` and `VITE_BASE_PATH`. Do not put secrets in any `VITE_` variable. Changes require rebuilding the frontend.
+Model generation is a separate authenticated CLI client. To operate on production, set `PARLIBENCH_API=https://benchmarks.dwng.dev/debate/api` on the runner and follow [Run models](#run-models). Keep Codex and Claude Code sessions on the runner.
 
 ## User flow, privacy, and security
 
 - Registration accepts a case-insensitive unique username (3–24 letters, digits, underscores), an exact 4- or 6-digit PIN, and a debater type. Registration enters the Arena immediately. There are no guests, email addresses, OAuth, or recovery.
 - PINs use PBKDF2-SHA256 with 100,000 iterations, a random per-account salt, and a server-only pepper. Short PINs have low entropy, so account and IP attempt limits are essential. D1 stores fixed-window counters, including a 10-attempt account limit per 15 minutes. Registration is capped per IP. The deployment should retain Cloudflare’s normal edge protections.
-- Sessions are 256-bit random bearer tokens, stored as SHA-256 hashes in D1, valid for 30 days, and revoked on logout. The frontend stores its token in localStorage for persistent login across unrelated Pages/backend domains without third-party cookie dependencies. As with any bearer token, script access can expose it; the app renders responses without HTML, remote media, or executable Markdown and contains no third-party analytics scripts.
+- Sessions are 256-bit random bearer tokens, stored as SHA-256 hashes in D1, valid for 30 days, and revoked on logout. The frontend stores its token in localStorage for persistent login on the current origin. As with any bearer token, script access can expose it; the app renders responses without HTML, remote media, or executable Markdown and contains no third-party analytics scripts.
 - CORS uses an exact allowlist, handles preflight, and never uses a wildcard. All API responses use `no-store`; tokens and secrets never appear in URLs. Mutations are parameterized and validated with Zod. Request bodies are streamed into a bounded 2 MB buffer.
 - Administrator access is a property of a user account (`users.is_admin`), not a shared password. Every `/api/admin` request re-reads the account behind the session bearer token, so a revoked role applies immediately to sessions that are already open. There is no admin header, admin secret, or admin-only credential to leak, and the frontend never holds one.
 - Public profiles expose identity, debater type, aggregate counts, and personal rankings. Individual voting history is private to its owner. Public system pages never expose run text, raw outputs, prompts, or responses by ID.
@@ -121,7 +120,7 @@ For a manual frontend build, copy `.env.example` to `.env.local` and set `VITE_A
 
 ## Administrator accounts
 
-Administrator access is a role on a user account. Sign in normally, then open `/admin`; the link appears in the footer for administrators. Non-administrators get an explicit refusal, and the server rejects every `/api/admin` request from an account without the role, so hiding the link is presentation only.
+Administrator access is a role on a user account. Sign in normally, then open [Admin](https://benchmarks.dwng.dev/debate/admin) (locally `/admin`); the link appears in the main navigation for administrators. Non-administrators get an explicit refusal, and the server rejects every `/api/admin` request from an account without the role, so hiding the link is presentation only.
 
 - **Initial administrator.** Migration [`0003_account_admins.sql`](migrations/0003_account_admins.sql) adds `users.is_admin` and promotes the existing `dannywang` account, but only when the database has no administrator yet. It is a no-op on a database where that account does not exist or an administrator already does, so re-running migrations never changes an established deployment.
 - **Granting and revoking.** An administrator opens **Accounts** in `/admin` to view every account and switch its role. Revoking applies immediately to sessions the other person already holds.
@@ -135,11 +134,11 @@ Administrator access is a role on a user account. Sign in normally, then open `/
 | Group | Section | What an administrator can do |
 | --- | --- | --- |
 | Benchmark | **Overview** | Totals, 7-day activity, a needs-attention list (failed or missing extraction, runs in progress, abandoned assignments, missing Rebuttal prompt or pool), responses by task, a system × motion coverage matrix, and recent responses, votes, and admin changes |
-| | **Next Run** | Recommended run, rendered prompt, start/record/release (below) |
+| | **Next Run** | Automatic runner instructions and manual claim, record and release controls |
 | | **Run history** | Every started run by status, system, and task; release in-progress runs; delete finished or released run records |
 | Content | **Responses** | Search and filter every response (system, topic, task, active, extraction, frozen, sort); bulk activate, deactivate, retry extraction, or delete. A response opens with its counts and tools: display text, audited record correction, structured case, source inputs, raw output and prompt, full history, activate/deactivate, delete |
-| | **Systems** | Per-model statistics: responses by task, topics covered, matchups, human and AI votes, human/AI/combined scores and ranks, average duration, last response. Create, edit every configuration field, clone, activate/deactivate, delete. Each system shows seven ranking views and coverage by motion |
-| | **Topics** | Per-topic statistics, create, edit motion/category/metadata, activate/deactivate, delete |
+| | **Models** | Register a model, inspect coverage, scores and duration, rename it, activate or deactivate it, or preview deletion |
+| | **Motions** | Per-topic statistics, create, edit motion/category/metadata, activate/deactivate, delete |
 | | **Prompts** | Versioned templates with usage counts; load any old version into the editor to restore it as a new version |
 | | **Rebuttal Pool** | Freeze one or many Government cases, correct structure, and explicitly remove an unused frozen source |
 | Judgments | **Human votes** | Filter by system, topic, task, judge type, or judge; inspect the exact texts, orientation, and metric votes; delete a judgment; clear abandoned assignments |
@@ -160,7 +159,7 @@ Administrator access is a role on a user account. Sign in normally, then open `/
 
 ### Next Run scheduling
 
-Choose **All systems** for global coverage balancing, or an active system to restrict recommendations. The selection persists in session storage. **Another option** respects that filter and excludes the current option when alternatives exist. An inactive or otherwise unavailable selected system produces an explicit empty state.
+For manual work, expand **Start or finish a run manually**. Choose **All systems** for global coverage balancing, or an active system to restrict recommendations. The selection persists in session storage. **Another option** respects that filter and excludes the current option when alternatives exist. An inactive or otherwise unavailable selected system produces an explicit empty state.
 
 Government Case and Opposition Case are independent active-system × active-topic tasks. Each receives only the motion. Recommendations show system configuration, task, motion, sample, and the fully rendered prompt. Copy it, start the run, execute it externally, paste the raw response, and save. The backend snapshots the latest rendered prompt and revision when **Start this run** is clicked. Use the started run's Copy prompt action if a template changed after the recommendation appeared.
 
@@ -176,14 +175,7 @@ No Rebuttal prompt is seeded. Its wording is deferred. The provisional template 
 
 Raw output stays exact and canonical, including whitespace. After the response import commits, deterministic parsing recognizes the supplied case headings and validates [`shared/cases.ts`](shared/cases.ts). Derived JSON and revision history live separately in `structured_cases` and `structured_case_revisions`. Failure never rolls back or deletes the benchmark response. Next Run, Responses, and Rebuttal Pool expose extraction status, retry, and manual JSON correction.
 
-The parser is conservative: missing core arguments, unrecognized preambles, and ambiguous headings trigger fallback instead of guessing. When Gemini is configured, the server tries these models in order:
-
-1. `gemini-3.8-flash`
-2. `gemini-3.7-flash`
-3. `gemini-3.6-flash`
-4. `gemini-3.5-flash-lite`
-
-These are the requested model IDs. Availability depends on the Gemini API/account; unavailable models are recorded as failures and the next model is tried. No different model is silently substituted. `GEMINI_EXTRACTOR_MODELS` can override the comma-separated IDs. Each attempt has a six-second deadline; automatic fallback runs after saving via `waitUntil`. For large bulk imports, failed cases can be retried individually. Extraction is instructed to copy verbatim, with strict JSON validation and a mechanical wording-preservation check. It must not improve, fact-check, paraphrase, or invent debate content. Review derived data where needed.
+When the parser cannot identify the required fields, the optional extractor tries the comma-separated IDs in `GEMINI_EXTRACTOR_MODELS` in order, with a six-second deadline per attempt. Set this Worker variable to a model available to your account. There is no built-in list to go stale. Generated JSON must pass strict validation and a mechanical verbatim check. Extraction never edits the original response.
 
 Gemini receives a compact schema derived from the shared case schema: field types, required fields, object shape, and the schema version. Large string/array bounds and numeric constraints are enforced locally after generation, alongside the verbatim check, instead of being sent to Gemini's constrained decoder. This avoids coupling API schema acceptance to application validation limits.
 
@@ -193,9 +185,10 @@ To enable Gemini in production, create a key in [Google AI Studio](https://aistu
 
 ```sh
 npx wrangler secret put GEMINI_API_KEY
+npx wrangler secret put GEMINI_EXTRACTOR_MODELS
 ```
 
-Paste the key into Wrangler's prompt. For local use, add `GEMINI_API_KEY=your-key` to the ignored `.dev.vars` file and restart `npm run dev`. Never use `VITE_*` for this key. With no key, parsing and manual correction still work. The Worker deployment workflow preserves separately configured secrets.
+Provide the key and model list at the respective prompts. For local use, add both variables to the ignored `.dev.vars` file and restart `npm run dev`. Never use `VITE_*` for this key. With no key, parsing and manual correction still work. The Worker deployment workflow preserves separately configured secrets.
 
 Arena uses the structured representation as readable headings, paragraphs, and subtle separation when it can be safely blinded. Missing/invalid structure falls back to validated display text. Explicit display edits take precedence. Each assignment snapshots exactly the rendered text and shared context shown to its judge; subsequent edits never rewrite the assignment.
 
@@ -209,7 +202,7 @@ A future Rebuttal run requires an active topic and tested system, a Rebuttal pro
 
 ### Imports, provenance, and history
 
-Manual Entry handles systems, topics, independent cases, AI judges, and votes. JSON imports accept up to 500 records / 2 MB atomically; split large vote batches where appropriate. Main keys are `systems`, `topics`, `responses`, `ai_judges`, and `ai_votes`. See [`worker/validation.ts`](worker/validation.ts) and [`demo/benchmark.json`](demo/benchmark.json).
+Manual Entry handles independent cases, AI judges and votes. Use Models and Motions for catalog entries. JSON imports accept up to 500 records / 2 MB atomically; split large vote batches where appropriate. Main keys are `systems`, `topics`, `responses`, `ai_judges`, and `ai_votes`. See [`worker/validation.ts`](worker/validation.ts) and [`demo/benchmark.json`](demo/benchmark.json).
 
 Every run retains system, topic, task, exact prompt/raw output, time, interface, reasoning, configuration, duration, sample, and context. Database triggers protect provenance: an administrator correction must record the state it replaces, and structural relationships never change. Display and structure revisions are separate. New Rebuttals additionally require Government/Opposition source IDs and compact input snapshots; prefer Next Run to assemble these safely.
 
@@ -272,7 +265,7 @@ Head-to-head uses direct pairs only, requires at least 5 ballots and effective m
 
 ## API overview
 
-All routes have an `/api` prefix. Every route uses the same `Authorization: Bearer <session>` credential; `/api/admin/*` additionally requires the session's account to be an administrator.
+Use `/debate/api` on production and `/api` in local development. Protected routes use the same `Authorization: Bearer <session>` credential, and `/api/admin/*` additionally requires the session's account to be an administrator.
 
 | Method / route | Access | Purpose |
 | --- | --- | --- |
@@ -286,12 +279,12 @@ All routes have an `/api` prefix. Every route uses the same `Authorization: Bear
 | `GET /systems`, `GET /systems/:id` | Public | Metadata and performance only |
 | `GET /compare/:a/:b`, `GET /ai-judges`, `GET /stats`, `GET /health` | Public | Comparisons and catalog summaries |
 | `GET /admin/catalog`, `POST /admin/import` | Admin | Private catalog, accounts and roles / atomic imports |
-| `GET /admin/next-run?system=&exclude=` | Admin | Recommended run and the in-progress queue |
+| `GET /admin/next-run?system=&exclude=&uncovered=1` | Admin | Recommended run and open claims. Optional uncovered=1 skips repeats |
 | `GET /admin/prompts`, `POST /admin/prompts` | Admin | List history / create prompt revision |
 | `GET /admin/rebuttal-pool`, `POST /admin/rebuttal-pool` | Admin | Inspect sources / freeze exact `response_ids` |
 | `GET /admin/responses/:id/structure`, `PUT /admin/responses/:id/structure` | Admin | Inspect / correct derived JSON |
 | `POST /admin/responses/:id/structure/retry` | Admin | Retry deterministic and optional model extraction |
-| `POST /admin/runs` | Admin | Claim a recommended run |
+| `POST /admin/runs` | Admin | Claim a recommended run. Send `uncovered: true` to reject stale repeats |
 | `POST /admin/runs/:id/response` | Admin | Import the response for an in-progress run |
 | `POST /admin/runs/:id/release` | Admin | Return an in-progress run to the queue |
 | `GET /admin/responses/:id`, `PATCH /admin/responses/:id` | Admin | Run inspection / display text and active status |
@@ -315,7 +308,7 @@ All routes have an `/api` prefix. Every route uses the same `Authorization: Bear
 | `POST /admin/users/:id/pin`, `DELETE /admin/users/:id/sessions` | Admin | Reset a PIN / sign out every other session |
 | `GET /admin/export?scope=corpus\|backup` | Admin | Re-importable corpus or credential-free full backup |
 
-Leaderboard query values: `source=human|ai|combined`; `subgroup=all|Parliamentary Debater|Non-Parliamentary Debater`; `category=all|Serious|Informal`; `task=all|government|opposition|rebuttal`; `metric=overall|weighted|argument|evidence|creativity|strategy|rebuttal`; optional `judge=<id>`. Invalid enums return 400.
+Leaderboard filters include `scope=current|archive`, `source=human|ai|combined`; `subgroup=all|Parliamentary Debater|Non-Parliamentary Debater`; `category=all|Serious|Informal`; `task=all|government|opposition|rebuttal`; `metric=overall|weighted|argument|evidence|creativity|strategy|rebuttal`; optional `judge=<id>`. Invalid enums return 400.
 
 ## Verification and MVP boundaries
 
@@ -323,4 +316,4 @@ Tests cover auth, imports, immutable provenance, prompt rendering/version snapsh
 
 This is a small-corpus MVP. Ranking fitting and import reference validation currently load the selected observations/catalog into memory; the full Hessian inversion is cubic in the number of systems. Before scaling to a large public benchmark, add incremental sufficient-statistic aggregation, bounded admin catalog pagination, and scheduled pruning of expired rate-limit rows. Matchup construction is quadratic per topic/task. Application-level blinding does not prevent inference attacks against tiny datasets; public live results and self-selected judge populations have methodological limits. Confidence intervals do not account for correlated judges, repeated topic content, or systematic dataset selection bias.
 
-The app does not verify the empirical truth of imported arguments or prove external fresh-thread creation. Those remain corpus curation responsibilities. Future tags, domain, difficulty, and motion type fit in topic `metadata_json` initially, with normalized tables when filtering requirements become concrete.
+The app cannot verify the empirical truth of imported arguments or prove fresh-thread creation for manual imports. Those remain corpus curation responsibilities. Future tags, domain, difficulty, and motion type fit in topic `metadata_json` initially, with normalized tables when filtering requirements become concrete.

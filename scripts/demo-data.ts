@@ -7,15 +7,14 @@ const motions = [
   { id:'four-day-week',motion:'This House would adopt a four-day working week without a reduction in pay.',category:'Serious', subject:'a shorter working week', problem:'persistent overwork', mechanism:'protected time off changes incentives to organize work efficiently', impact:'workers gain time for care and participation in their communities' },
   { id:'spoilers',motion:'This House believes that knowing the ending makes a story better.',category:'Informal', subject:'knowing a story’s ending', problem:'anxiety about what happens next', mechanism:'foreknowledge shifts attention from suspense to craft', impact:'audiences can appreciate foreshadowing, character choices, and structure' },
 ] as const;
-const configurations = [
-  ['demo-atlas','Atlas / Standard [DEMO]','Fictional Labs','Atlas-Example','Example Chat','Standard','No tools; fictional fixture.'],
-  ['demo-atlas-tools','Atlas / Research [DEMO]','Fictional Labs','Atlas-Example','Example Research Workspace','Extended','Offline research configuration; fictional fixture.'],
-  ['demo-cedar','Cedar / Deliberate [DEMO]','Illustrative Systems','Cedar-Example','Example Chat','Deliberate','No tools; fictional fixture.'],
-  ['demo-orbit','Orbit / Workspace [DEMO]','Placeholder Research','Orbit-Example','Example Code Workspace','Not specified','Workspace and search were available offline; fictional fixture.'],
-] as const;
+const configurations = ['Atlas', 'Birch', 'Cedar', 'Orbit'].map((name, i) => ({
+  id: 'demo-' + name.toLowerCase(), display_name: name + ' [DEMO]', model: name + '-Example',
+  provider: i % 2 ? 'Illustrative Systems' : 'Fictional Labs', interface: i % 2 ? 'Example CLI B' : 'Example CLI A',
+  reasoning: 'high', configuration: 'Fictional fixture, no tools', active: 1,
+}));
 const timestamp = '2026-09-01T12:00:00.000Z';
 export function createHistoricalDemoData() {
-  const systems = configurations.map(([id,display_name,provider,model,iface,reasoning,configuration]) => ({id,display_name,provider,model,interface:iface,reasoning,configuration,active:1}));
+  const systems = configurations;
   const topics = motions.map(({id,motion,category}) => ({id,motion,category,active:1,metadata_json:'{"demo":true}'}));
   const responses: Record<string,unknown>[] = [], predictions:{response_id:string}[] = [], rebuttals:{response_id:string;prediction_response_id:string;fresh_context:1}[] = [], preps:{response_id:string;prediction_response_id:string;rebuttal_response_id:string}[] = [];
   const standards = motions.map(t => ({id:`standard-${t.id}`,topic_id:t.id,title:`Shared case: ${t.subject}`,government_response_id:null,case_text:`## The shared Government case\n\nOur problem is ${t.problem}. We propose ${t.subject} because ${t.mechanism}.\n\nThe principal impact is that ${t.impact}. The policy should be evaluated against the status quo, including the costs of implementation and the consequences for those with the least choice.\n\nThis is a fictional demonstration case, with no empirical claims.`}));
@@ -91,7 +90,7 @@ export function createDemoData() {
   const {systems,topics,ai_judges}=historical;
   const responses=topics.flatMap((t,ti)=>systems.flatMap((s,si)=>['government','opposition'].map(task=>{
     const output=demoCase(t.motion,task,['Access and fairness','Institutional incentives','Practical feasibility','Opportunity costs'][si]);
-    return {id:`${s.id}-${t.id}-${task}`,system_id:s.id,topic_id:t.id,task,raw_output:output,display_output:output,prompt:`[DEMO historical execution] Prepare ${task} for: ${t.motion}`,generated_at:timestamp,interface:s.interface,reasoning:s.reasoning,configuration:s.configuration,duration_ms:12000+si*2300+ti*300,sample:1,context_id:`ctx-${si}-${ti}-${task}`};
+    return {id:`${s.id}-${t.id}-${task}`,system_id:s.id,topic_id:t.id,task,raw_output:output,display_output:output,prompt:`[DEMO] Prepare ${task} for: ${t.motion}`,generated_at:timestamp,interface:s.interface,reasoning:s.reasoning,configuration:s.configuration,duration_ms:12000+si*2300+ti*300,sample:1,context_id:`ctx-${si}-${ti}-${task}`};
   })));
   const ai_votes=historical.ai_votes.filter(v=>v.response_a && String(v.response_a).endsWith('-government')).flatMap(v=>['government','opposition'].map(task=>{
     const a=String(v.response_a).replace(/government$/,task),b=String(v.response_b).replace(/government$/,task);

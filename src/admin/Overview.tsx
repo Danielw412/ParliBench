@@ -6,21 +6,26 @@ import { CheckIcon } from '@phosphor-icons/react/dist/csr/Check';
 import { InfoIcon } from '@phosphor-icons/react/dist/csr/Info';
 import { WarningIcon } from '@phosphor-icons/react/dist/csr/Warning';
 import { api } from '../api';
-import { TASK_LABELS } from '../../shared/domain';
+import { TASK_LABELS, TASKS as TASK_KEYS } from '../../shared/domain';
 import type { AdminOverview } from '../../shared/admin';
 import { adminLink, ConfirmDialog, fmt, Section, SectionHead, Stat, useAdminData } from './ui';
 
 export default function Overview() {
   const overview = useAdminData<AdminOverview>('/admin/overview'), o = overview.data;
   return <section>
-    <SectionHead title="Overview" description="Corpus size, judging activity, coverage, and anything that needs attention." actions={<button className="text-button" disabled={overview.loading} onClick={overview.reload}><ArrowClockwiseIcon size={15} /> Refresh</button>} />
+    <SectionHead title="Overview" description="Manage motions and models here. Run the benchmark from the computer signed into your harnesses." actions={<button className="text-button" disabled={overview.loading} onClick={overview.reload}><ArrowClockwiseIcon size={15} /> Refresh</button>} />
     <Section loading={overview.loading && !o} error={o ? '' : overview.error} retry={overview.reload}>{o && <>
+      <div className="run-actions setup-links">
+        <Link className="button" to={adminLink('systems')}>Models</Link>
+        <Link className="button" to={adminLink('topics')}>Motions</Link>
+        <Link className="button dark" to={adminLink('next')}>Run benchmark <ArrowRightIcon /></Link>
+      </div>
       <div className="stat-grid">
         <Stat label="Responses" value={fmt.n(o.totals.responses)} note={`${fmt.n(o.totals.active_responses)} active · ${fmt.n(o.totals.matchups)} matchups`} />
         <Stat label="Human votes" value={fmt.n(o.totals.human_votes)} note={`${fmt.n(o.totals.human_votes_7d)} in the last 7 days`} />
         <Stat label="AI votes" value={fmt.n(o.totals.ai_votes)} note={`${o.totals.ai_judges} AI judges`} />
-        <Stat label="Active systems" value={o.totals.active_systems} note={`${o.totals.systems} total`} />
-        <Stat label="Active topics" value={o.totals.active_topics} note={`${o.totals.topics} total`} />
+        <Stat label="Active models" value={o.totals.active_systems} note={`${o.totals.systems} total`} />
+        <Stat label="Active motions" value={o.totals.active_topics} note={`${o.totals.topics} total`} />
         <Stat label="Accounts" value={fmt.n(o.totals.users)} note={`${o.totals.users_7d} new this week · ${o.totals.admins} admin${o.totals.admins === 1 ? '' : 's'}`} />
       </div>
       <div className="overview-columns">
@@ -46,10 +51,8 @@ function Attention({ overview: { totals: t, configuration: c }, reload }: { over
   if (t.extraction_missing) items.push({ tone: 'warn', text: `${t.extraction_missing} case${t.extraction_missing === 1 ? ' has' : 's have'} never been extracted`, action: go('responses', 'Review', { extraction: 'missing' }) });
   if (t.open_claims) items.push({ tone: 'info', text: `${t.open_claims} run${t.open_claims === 1 ? '' : 's'} in progress, waiting for a response`, action: go('next', 'Open Next Run') });
   if (t.stale_assignments) items.push({ tone: 'info', text: `${t.stale_assignments} Arena assignment${t.stale_assignments === 1 ? '' : 's'} abandoned for over 24 hours hold matchups back`, action: <button className="text-button" onClick={() => setClearing(true)}>Clear</button> });
-  if (!c.rebuttal_prompt) items.push({ tone: 'info', text: 'No Rebuttal prompt is saved, so Rebuttal runs cannot be recommended', action: go('prompts', 'Prompts', { task: 'rebuttal' }) });
-  if (!t.pool_sources) items.push({ tone: 'info', text: 'The Rebuttal Pool has no frozen Government sources', action: go('pool', 'Rebuttal Pool') });
+  if (c.rebuttal_prompt && !t.pool_sources) items.push({ tone: 'info', text: 'The Rebuttal Pool has no frozen Government sources', action: go('pool', 'Rebuttal Pool') });
   if (t.systems > t.active_systems) items.push({ tone: 'info', text: `${t.systems - t.active_systems} system${t.systems - t.active_systems === 1 ? ' is' : 's are'} inactive and excluded from new runs and matchups`, action: go('systems', 'Systems') });
-  if (!c.gemini) items.push({ tone: 'info', text: 'Gemini extraction is not configured; only the heading parser runs', action: null });
   return <div><h3>Needs attention</h3>
     {items.length ? <ul className="attention-list">{items.map(item => <li key={item.text}>{item.tone === 'warn' ? <WarningIcon size={17} aria-label="Warning" /> : <InfoIcon size={17} aria-label="Note" />}<span>{item.text}</span>{item.action}</li>)}</ul>
       : <p className="notice"><CheckIcon /> Nothing needs attention.</p>}
@@ -69,7 +72,6 @@ function TaskBars({ rows }: { rows: AdminOverview['responses_by_task'] }) {
   </div>)}</dl>;
 }
 
-const TASK_KEYS = ['government', 'opposition', 'rebuttal'] as const;
 function Coverage({ coverage }: { coverage: AdminOverview['coverage'] }) {
   const [task, setTask] = useState<'all' | typeof TASK_KEYS[number]>('all');
   const lookup = new Map(coverage.cells.map(c => [`${c.system_id}|${c.topic_id}|${c.task}`, c]));

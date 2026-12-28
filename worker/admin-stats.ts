@@ -1,3 +1,4 @@
+import { extractorModels, type ExtractorEnv } from './cases';
 import { HttpError, one, rows } from './db';
 import { leaderboard } from './statistics';
 import { filterSchema } from './validation';
@@ -13,10 +14,10 @@ export function summarize(list: RankingRow[], id: string): ScoreSummary | null {
 }
 const byKey = <T extends Record<string, unknown>>(list: T[], key: keyof T) => new Map(list.map(r => [String(r[key]), r]));
 
-export async function adminOverview(db: D1Database, env: { GEMINI_API_KEY?: string; ENVIRONMENT?: string }): Promise<AdminOverview> {
+export async function adminOverview(db: D1Database, env: ExtractorEnv & { ENVIRONMENT?: string }): Promise<AdminOverview> {
   await listPrompts(db);
   const [totals, responsesByTask, systems, topics, cells, claims, recentResponses, recentVotes, audit, rebuttal] = await Promise.all([
-    one<AdminOverview['totals']>(db, `SELECT (SELECT count(*) FROM systems) systems,(SELECT count(*) FROM systems WHERE active=1) active_systems,
+    one<AdminOverview['totals']>(db, `SELECT (SELECT count(*) FROM current_systems) systems,(SELECT count(*) FROM current_systems WHERE active=1) active_systems,
       (SELECT count(*) FROM topics) topics,(SELECT count(*) FROM topics WHERE active=1) active_topics,
       (SELECT count(*) FROM responses) responses,(SELECT count(*) FROM responses WHERE active=1) active_responses,(SELECT count(*) FROM matchups) matchups,
       (SELECT count(*) FROM human_votes) human_votes,(SELECT count(*) FROM human_votes WHERE updated_at>=strftime('%Y-%m-%dT%H:%M:%fZ','now','-7 days')) human_votes_7d,
@@ -29,7 +30,7 @@ export async function adminOverview(db: D1Database, env: { GEMINI_API_KEY?: stri
       (SELECT count(*) FROM responses r WHERE r.task IN ('government','opposition') AND NOT EXISTS (SELECT 1 FROM structured_cases c WHERE c.response_id=r.id)) extraction_missing`),
     // Retired pipeline rebuttals share the 'rebuttal' identifier, so they are reported separately.
     rows<AdminOverview['responses_by_task'][number]>(db, `SELECT CASE WHEN ${ACTIVE} OR r.task<>'rebuttal' THEN r.task ELSE 'pipeline_rebuttal' END task,count(*) responses,sum(active) active FROM responses r GROUP BY 1 ORDER BY responses DESC`),
-    rows<AdminOverview['coverage']['systems'][number]>(db, 'SELECT id,display_name,active FROM systems ORDER BY active DESC,display_name'),
+    rows<AdminOverview['coverage']['systems'][number]>(db, 'SELECT id,display_name,active FROM current_systems ORDER BY active DESC,display_name'),
     rows<AdminOverview['coverage']['topics'][number]>(db, 'SELECT id,motion,category,active FROM topics ORDER BY active DESC,category,motion'),
     rows<{ system_id: string; topic_id: string; task: string; responses: number; active: number }>(db, `SELECT system_id,topic_id,task,count(*) responses,sum(active) active FROM responses r WHERE ${ACTIVE} GROUP BY system_id,topic_id,task`),
     rows<{ system_id: string; topic_id: string; task: string; open_claims: number }>(db, "SELECT system_id,topic_id,task,count(*) open_claims FROM run_claims WHERE status='open' GROUP BY system_id,topic_id,task"),
@@ -46,7 +47,7 @@ export async function adminOverview(db: D1Database, env: { GEMINI_API_KEY?: stri
     if (cell) cell.open_claims = c.open_claims; else merged.set(key, { ...c, responses: 0, active: 0 });
   }
   return { totals: totals!, responses_by_task: responsesByTask, coverage: { systems, topics, cells: [...merged.values()] }, recent_responses: recentResponses, recent_votes: recentVotes, audit,
-    configuration: { gemini: !!env.GEMINI_API_KEY, rebuttal_prompt: !!rebuttal?.n, environment: env.ENVIRONMENT || 'unknown' } };
+    configuration: { gemini: extractorModels(env).length > 0, rebuttal_prompt: !!rebuttal?.n, environment: env.ENVIRONMENT || 'unknown' } };
 }
 
 export async function systemStats(db: D1Database): Promise<SystemStats[]> {
@@ -65,12 +66,16 @@ export async function systemStats(db: D1Database): Promise<SystemStats[]> {
     rows<{ system_id: string }>(db, 'SELECT r.system_id,count(*) pool_sources FROM rebuttal_pool p JOIN responses r ON r.id=p.government_response_id GROUP BY r.system_id'),
     Promise.all((['human', 'ai', 'combined'] as const).map(source => leaderboard(db, filterSchema.parse({ source })))),
   ]);
+  const archive = systems.some(s => s.baseline) && systems.some(s => !s.baseline)
+    ? await Promise.all((['human','ai','combined'] as const).map(source => leaderboard(db, filterSchema.parse({ source, scope: 'archive' }))))
+    : boards;
   const maps = [responses, extraction, claims, matchups, human, ai, judges, pool].map(list => byKey(list, 'system_id'));
   const zero = { responses: 0, active_responses: 0, government: 0, opposition: 0, rebuttal: 0, legacy: 0, topics_covered: 0, extraction_ready: 0, extraction_failed: 0, open_claims: 0, avg_duration_ms: null, last_generated_at: null, matchups: 0, human_votes: 0, ai_votes: 0, judges: 0, pool_sources: 0 };
   return systems.map(system => {
     const merged: Record<string, unknown> = { ...zero };
     for (const map of maps) for (const [key, value] of Object.entries(map.get(system.id) || {})) if (key !== 'system_id' && value != null) merged[key] = value;
-    return { ...system, ...merged, human: summarize(boards[0].rows, system.id), ai: summarize(boards[1].rows, system.id), combined: summarize(boards[2].rows, system.id) } as SystemStats;
+    const rankings = system.baseline ? boards : archive;
+    return { ...system, ...merged, human: summarize(rankings[0].rows, system.id), ai: summarize(rankings[1].rows, system.id), combined: summarize(rankings[2].rows, system.id) } as SystemStats;
   });
 }
 
@@ -91,7 +96,7 @@ export async function systemDetail(db: D1Database, id: string): Promise<SystemDe
       count(CASE WHEN r.task='opposition' THEN 1 END) opposition,count(CASE WHEN r.task='rebuttal' AND ${ACTIVE} THEN 1 END) rebuttal,
       (SELECT count(*) FROM run_claims c WHERE c.topic_id=t.id AND c.system_id=?1 AND c.status='open') open_claims
       FROM topics t LEFT JOIN responses r ON r.topic_id=t.id AND r.system_id=?1 GROUP BY t.id ORDER BY t.active DESC,t.category,t.motion`, id),
-    Promise.all(RANKING_VIEWS.map(async ({ label, ...view }) => ({ label, summary: summarize((await leaderboard(db, filterSchema.parse(view))).rows, id) }))),
+    Promise.all(RANKING_VIEWS.map(async ({ label, ...view }) => ({ label, summary: summarize((await leaderboard(db, filterSchema.parse({ ...view, scope: system.baseline ? 'current' : 'archive' }))).rows, id) }))),
     rows<SystemDetail['recent'][number]>(db, 'SELECT r.id,r.topic_id,t.motion,r.task,r.sample,r.active,r.generated_at FROM responses r JOIN topics t ON t.id=r.topic_id WHERE r.system_id=? ORDER BY r.rowid DESC LIMIT 12', id),
   ]);
   return { system, topics, rankings, recent };

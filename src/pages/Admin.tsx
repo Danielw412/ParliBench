@@ -14,8 +14,8 @@ const sections: { group: string; items: { id: string; label: string; component: 
   ] },
   { group: 'Content', items: [
     { id: 'responses', label: 'Responses', component: lazy(() => import('../admin/Responses')) },
-    { id: 'systems', label: 'Systems', component: lazy(() => import('../admin/Systems')) },
-    { id: 'topics', label: 'Topics', component: lazy(() => import('../admin/Topics')) },
+    { id: 'systems', label: 'Models', component: lazy(() => import('../admin/Systems')) },
+    { id: 'topics', label: 'Motions', component: lazy(() => import('../admin/Topics')) },
     { id: 'prompts', label: 'Prompts', component: lazy(() => import('../admin/Prompts')) },
     { id: 'pool', label: 'Rebuttal Pool', component: lazy(() => import('../admin/RebuttalPool')) },
   ] },
@@ -40,7 +40,7 @@ export default function Admin() {
   const { user, loading } = useAuth();
   const query = useQueryState();
   const requested = query.get('section', 'overview'), current = all.find(s => s.id === requested) || all[0];
-  const header = <PageHeader title="Admin" description="Run the benchmark end to end: record runs, correct or remove responses, manage systems, topics, judges, votes, and accounts, and review every change." />;
+  const header = <PageHeader title="Benchmark admin" />;
   if (loading) return <div className="page admin-page">{header}<Loading /></div>;
   if (!user?.is_admin) return <div className="page admin-page">{header}<div className="admin-lock"><LockSimpleIcon size={30} /><h2>Administrator access</h2>{user ? <p className="muted">You are signed in as {user.username}. This account is not an administrator; an existing administrator can grant access from the Accounts section.</p> : <><p className="muted">Sign in with an administrator account. Access is granted per account, and there is no separate admin password.</p><Link className="button dark" to="/login">Sign in</Link></>}</div></div>;
   const open = (id: string) => query.set({ ...Object.fromEntries([...query.params.keys()].map(k => [k, null])), section: id }, true);
@@ -48,8 +48,9 @@ export default function Admin() {
   return <div className="page admin-page">{header}
     <div className="admin-shell">
       <nav className="admin-nav" aria-label="Admin sections">
-        {sections.map(group => <div key={group.group}><h2>{group.group}</h2>{group.items.map(item =>
-          <Link key={item.id} to={`/admin?section=${item.id}`} className={item.id === current.id ? 'active' : ''} aria-current={item.id === current.id ? 'page' : undefined}>{item.label}</Link>)}</div>)}
+        {sections.map(group => <details key={group.group} open={group.group === 'Benchmark' || group.group === 'Content' || group.items.includes(current)}>
+          <summary>{group.group}</summary>{group.items.map(item =>
+          <Link key={item.id} to={`/admin?section=${item.id}`} className={item.id === current.id ? 'active' : ''} aria-current={item.id === current.id ? 'page' : undefined}>{item.label}</Link>)}</details>)}
       </nav>
       <label className="select-field admin-nav-select"><span>Admin section</span><select value={current.id} onChange={e => open(e.target.value)}>
         {sections.map(group => <optgroup key={group.group} label={group.group}>{group.items.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}</optgroup>)}

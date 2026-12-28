@@ -1,7 +1,7 @@
 import { benchmarkAdmin } from './benchmark-admin';
 import { adminConsole } from './admin-console';
 import { audit } from './audit';
-import { extractImportedCases, type ExtractorEnv } from './cases';
+import { extractImportedCases, extractorModels, type ExtractorEnv } from './cases';
 import { z, ZodError } from 'zod';
 import { credentials, registration, filterSchema, id } from './validation';
 import { createSession, digest, equalSecret, hashPin, rateLimit, requireAdmin, requireUser } from './auth';
@@ -10,7 +10,7 @@ import { bulkImport } from './importer';
 import { nextMatch, saveVote, judgmentDetail } from './arena';
 import { leaderboard, headToHead } from './statistics';
 import { claimRun, recordRun, releaseRun, runBoard } from './scheduler';
-import { type SystemInfo, type User } from '../shared/domain';
+import { TASKS, type SystemInfo, type User } from '../shared/domain';
 
 export type AppEnv = Cloudflare.Env & ExtractorEnv & { PIN_PEPPER: string };
 const json = (data: unknown, status = 200) => Response.json(data, { status });
@@ -28,8 +28,8 @@ async function body(request: Request): Promise<unknown> {
   for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
   try { return JSON.parse(new TextDecoder().decode(bytes)); } catch { throw new HttpError(400, 'Invalid JSON'); }
 }
-async function route(request: Request, env: AppEnv, ctx: ExecutionContext): Promise<Response> {
-  const db = env.DB, url = new URL(request.url), path = url.pathname.replace(/\/$/, ''), method = request.method;
+async function route(request: Request, env: AppEnv, ctx: ExecutionContext, path: string): Promise<Response> {
+  const db = env.DB, url = new URL(request.url), method = request.method;
   const f = () => filterSchema.parse(Object.fromEntries(url.searchParams));
   if (path === '/api/health' && method === 'GET') {
     await one(db, 'SELECT 1 FROM source_weights LIMIT 1');
@@ -98,16 +98,16 @@ async function route(request: Request, env: AppEnv, ctx: ExecutionContext): Prom
   if (path === '/api/systems' && method === 'GET') return json(await rows(db, 'SELECT * FROM systems ORDER BY display_name'));
   if (path === '/api/ai-judges' && method === 'GET') return json(await rows(db, 'SELECT * FROM ai_judges ORDER BY display_name'));
   if (path === '/api/stats' && method === 'GET') {
-    return json(await one(db, `SELECT (SELECT count(*) FROM systems WHERE active=1) systems,(SELECT count(*) FROM topics WHERE active=1) topics,
+    return json(await one(db, `SELECT (SELECT count(*) FROM current_systems WHERE active=1) systems,(SELECT count(*) FROM topics WHERE active=1) topics,
       (SELECT count(*) FROM human_votes) human_votes,(SELECT count(*) FROM ai_votes) ai_votes,(SELECT count(*) FROM users) judges,
-      (SELECT count(*) FROM systems WHERE active=1 AND display_name LIKE '%[DEMO]%') demo_systems`));
+      (SELECT count(*) FROM current_systems WHERE active=1 AND display_name LIKE '%[DEMO]%') demo_systems`));
   }
   const systemRoute = path.match(/^\/api\/systems\/([a-zA-Z0-9_-]+)$/);
   if (systemRoute && method === 'GET') {
     const system = await one<SystemInfo>(db, 'SELECT * FROM systems WHERE id=?', systemRoute[1]);
     if (!system) throw new HttpError(404, 'System not found');
-    const breakdowns = await Promise.all(['all', 'government', 'opposition'].map(async task => {
-      const rank = await leaderboard(db, filterSchema.parse({ task, source: 'combined' }));
+    const breakdowns = await Promise.all(['all', ...TASKS].map(async task => {
+      const rank = await leaderboard(db, filterSchema.parse({ task, source: 'combined', scope: system.baseline ? 'current' : 'archive' }));
       return { label: task, row: rank.rows.find(r => r.id === system.id) };
     }));
     return json({ system, breakdowns });
@@ -145,13 +145,13 @@ async function route(request: Request, env: AppEnv, ctx: ExecutionContext): Prom
         throw new HttpError(400, `Import rejected: ${String(error instanceof Error ? error.message : error).slice(0, 500)}`);
       }
       await db.batch([audit(db,me,'import','benchmark',null,`Imported ${Object.entries(result.imported).filter(([,n])=>n).map(([k,n])=>`${n} ${k.replace(/_/g,' ')}`).join(', ') || 'no records'}`,result.imported)]);
-      if (env.GEMINI_API_KEY) {
+      if (extractorModels(env).length) {
         const ids=(input as {responses?:{id:string;task:string}[]}).responses?.filter(r=>['government','opposition'].includes(r.task)).map(r=>r.id) || [];
         ctx.waitUntil(extractImportedCases(db,ids,env));
       }
       return json(result,201);
     }
-    if (path === '/api/admin/next-run' && method === 'GET') return json(await runBoard(db,url.searchParams.get('system') ? id.parse(url.searchParams.get('system')) : undefined,url.searchParams.get('exclude') || undefined));
+    if (path === '/api/admin/next-run' && method === 'GET') return json(await runBoard(db,url.searchParams.get('system') ? id.parse(url.searchParams.get('system')) : undefined,url.searchParams.get('exclude') || undefined,url.searchParams.get('uncovered')==='1'));
     if (path === '/api/admin/runs' && method === 'POST') {
       const claim=await claimRun(db, await body(request));
       await db.batch([audit(db,me,'start','run',claim.claim_id,`Started ${claim.task} run for ${claim.system.display_name} (sample ${claim.sample})`)]);
@@ -167,7 +167,7 @@ async function route(request: Request, env: AppEnv, ctx: ExecutionContext): Prom
         throw new HttpError(400, `Run rejected: ${String(error instanceof Error ? error.message : error).slice(0, 500)}`);
       }
       await db.batch([audit(db,me,'record','response',result.response_id,'Recorded a response for a started run')]);
-      if (env.GEMINI_API_KEY) ctx.waitUntil(extractImportedCases(db,[result.response_id],env));
+      if (extractorModels(env).length) ctx.waitUntil(extractImportedCases(db,[result.response_id],env));
       return json(result,201);
     }
   }
@@ -175,6 +175,20 @@ async function route(request: Request, env: AppEnv, ctx: ExecutionContext): Prom
 }
 export default {
   async fetch(request: Request, env: AppEnv, ctx: ExecutionContext): Promise<Response> {
+    const url = new URL(request.url);
+    const site = url.pathname === '/debate' || url.pathname.startsWith('/debate/');
+    const path = site ? url.pathname.slice('/debate'.length) : url.pathname;
+
+    // Keep /api for existing clients and the Vite proxy. Browser builds use /debate/api.
+    if (path !== '/api' && !path.startsWith('/api/')) {
+      if (!site) return new Response('Not found', { status: 404 });
+      if (!['GET', 'HEAD'].includes(request.method)) {
+        return new Response('Method not allowed', { status: 405, headers: { Allow: 'GET, HEAD' } });
+      }
+      // Only client routes get the shell. Missing chunks must return a real 404.
+      url.pathname = path.startsWith('/assets/') || path.includes('.') ? path : '/index.html';
+      return env.ASSETS.fetch(new Request(url, request));
+    }
     const origin = request.headers.get('Origin');
     const allowed = env.ALLOWED_ORIGINS.split(',').map(v => v.trim());
     const headers = new Headers({ 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Vary': 'Origin', 'Referrer-Policy': 'no-referrer' });
@@ -185,7 +199,7 @@ export default {
     headers.set('Access-Control-Max-Age', '600');
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers });
     let response: Response;
-    try { response = await route(request, env, ctx); }
+    try { response = await route(request, env, ctx, path.replace(/\/$/, '')); }
     catch (error) {
       if (error instanceof HttpError) response = json({ error: error.message }, error.status);
       else if (error instanceof ZodError) response = json({ error: error.issues.map(i => `${i.path.join('.')}: ${i.message}`).join('; ') }, 400);

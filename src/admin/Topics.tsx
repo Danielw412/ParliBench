@@ -16,8 +16,8 @@ export default function Topics() {
   const save = (topic: TopicRecord, message: string) => action.run(async () => { await api(`/admin/topics/${encodeURIComponent(topic.id)}`, { method: 'PUT', body: JSON.stringify(topic) }); stats.reload(); }, message);
   const record = (t: TopicStats): TopicRecord => ({ id: t.id, motion: t.motion, category: t.category, active: t.active, metadata_json: t.metadata_json });
   return <section>
-    <SectionHead title="Topics" description="Motions under test. Inactive topics keep their results but leave new runs and Arena matchups. Editing a motion never rewrites what judges already saw." actions={<button className="button dark" onClick={() => setCreating(!creating)}><PlusIcon size={15} />{creating ? 'Close form' : 'New topic'}</button>} />
-    {creating && <div className="tool-panel"><h3>New topic</h3><TopicForm creating busy={action.busy} initial={{ id: '', motion: '', category: 'Serious', active: 1, metadata_json: '{}' }}
+    <SectionHead title="Motions" description="Motions under test. Inactive topics keep their results but leave new runs and Arena matchups. Editing a motion never rewrites what judges already saw." actions={<button className="button dark" onClick={() => setCreating(!creating)}><PlusIcon size={15} />{creating ? 'Close form' : 'New motion'}</button>} />
+    {creating && <div className="tool-panel"><h3>New motion</h3><TopicForm creating busy={action.busy} initial={{ id: '', motion: '', category: 'Serious', active: 1, metadata_json: '{}' }}
       onSubmit={topic => void action.run(async () => { await api('/admin/import', { method: 'POST', body: JSON.stringify({ topics: [topic] }) }); setCreating(false); stats.reload(); }, 'Topic created. Next Run will recommend it right away.')} /></div>}
     {action.feedback}
     <div className="filter-row admin-filters">

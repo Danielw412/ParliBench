@@ -8,6 +8,13 @@
   ],
   "rules": [{ "type": "Text", "globs": ["**/*.txt"], "fallthrough": true }],
   "workers_dev": true,
+  "routes": [{ "pattern": "benchmarks.dwng.dev", "custom_domain": true }],
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "run_worker_first": true,
+    "html_handling": "none"
+  },
   "preview_urls": false,
   "secrets": {
     "required": [
@@ -18,7 +25,7 @@
     "enabled": true
   },
   "vars": {
-    "ALLOWED_ORIGINS": "https://danielw412.github.io",
+    "ALLOWED_ORIGINS": "https://benchmarks.dwng.dev",
     "ENVIRONMENT": "production"
   },
   "d1_databases": [
