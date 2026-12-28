@@ -6,7 +6,8 @@ export default function NextRunSection() {
   return <section>
     <SectionHead title="Run the benchmark" description="The local runner uses your signed-in Codex and Claude Code sessions. It skips answers already recorded or in progress." />
     <h3>Automatic runs</h3>
-    <p className="page-description">Set PARLIBENCH_USER and PARLIBENCH_PIN in your terminal. For a deployed benchmark, set PARLIBENCH_API to the Worker URL ending in /api.</p>
+    <p className="page-description">Set PARLIBENCH_USER and PARLIBENCH_PIN in your terminal. The runner defaults to your local database.</p>
+    {location.hostname === 'benchmarks.dwng.dev' && <p className="page-description">To record runs here, set <code style={{ overflowWrap: 'anywhere' }}>export PARLIBENCH_API=https://parlibench-api.danielruoqiao.workers.dev/debate/api</code></p>}
     <div className="notice"><code>dacq run -- npm run bench -- --run</code></div>
     <p className="page-description">With no base models registered, this starts the default pair. Omit <code>dacq run --</code> if the queue is unavailable. Add <code>--limit 2</code> for a short run. Follow progress in <Link to={adminLink('runs')}>Run history</Link>.</p>
     <details className="methodology"><summary>Use Parli Stack</summary>

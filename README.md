@@ -106,7 +106,7 @@ npm ci
 npm run check
 npx wrangler d1 migrations apply parlibench --remote
 npx wrangler deploy
-curl --fail https://benchmarks.dwng.dev/debate/api/health
+curl --fail https://parlibench-api.danielruoqiao.workers.dev/debate/api/health
 ```
 
 The check builds the frontend into `dist` and validates the Worker bundle. Wrangler uploads both together and provisions the custom domain and TLS. Verify that health reports production and refresh [Arena](https://benchmarks.dwng.dev/debate/arena) directly. Never run the demo seed against production.
@@ -115,7 +115,7 @@ For a separate installation, create a D1 database, change the binding, domain an
 
 **Redirect old ParliBench bookmarks** is a one-time manual workflow for the former GitHub Pages address. It publishes only a redirect after checking Cloudflare health. Users must sign in again on the new origin.
 
-Model generation is a separate authenticated CLI client. To operate on production, set `PARLIBENCH_API=https://benchmarks.dwng.dev/debate/api` on the runner and follow [Run models](#run-models). Keep Codex and Claude Code sessions on the runner.
+For production runs, set `PARLIBENCH_API=https://parlibench-api.danielruoqiao.workers.dev/debate/api` and follow [Run models](#run-models). This endpoint serves the same Worker and D1 database. The public domain may issue a browser challenge to command-line clients. Keep Codex and Claude Code sessions on the runner.
 
 ## User flow, privacy, and security
 
