@@ -4,7 +4,7 @@
 ParliBench benchmarks AI systems for Pennsylvania High School Speech and Debate League (PHSSL) Parliamentary Debate prep.
 
 Stack:
-- Frontend: React + TypeScript + Vite on GitHub Pages
+- Frontend: React + TypeScript + Vite on Cloudflare Workers Static Assets at /debate
 - Backend: Cloudflare Worker
 - Database: Cloudflare D1
 - Shared domain/types: `shared/`

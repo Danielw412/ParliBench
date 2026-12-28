@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>ParliBench has moved</title>
+<meta name="referrer" content="no-referrer">
+<a href="https://benchmarks.dwng.dev/debate">Continue to ParliBench</a>
+<script>
+  const target = new URL('https://benchmarks.dwng.dev/debate');
+  target.pathname += location.pathname.replace(/^\/ParliBench(?=\/|$)/i, '');
+  target.search = location.search;
+  target.hash = location.hash;
+  location.replace(target);
+</script>
+</html>

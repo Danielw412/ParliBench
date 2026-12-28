@@ -17,7 +17,8 @@ export function validateBlindText(text: string, identities: string[]): string {
   const clean = sanitizeDisplay(text);
   if (!clean) throw new Error('Display output is empty after sanitization');
   // Match complete identifying phrases, avoiding substrings in ordinary words.
-  for (const identity of identities.filter(s => s.trim().length >= 3)) {
+  const aliases = identities.some(s => s === 'Codex' || s === 'Claude Code') ? ['GPT', 'ChatGPT', 'Claude'] : [];
+  for (const identity of new Set([...identities, ...aliases].filter(s => s.trim().length >= 3))) {
     const escaped = identity.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     if (new RegExp(`(?:^|\\W)${escaped}(?:$|\\W)`, 'i').test(clean)) throw new Error('Display output contains a system identity. Remove it before import.');
   }

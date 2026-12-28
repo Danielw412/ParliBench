@@ -16,7 +16,7 @@ const slotKey = (system: string, topic: string, task: string, source: string | n
 const sameSlot = (a: RunSlot, b: RunSlot) => slotKey(a.system_id,a.topic_id,a.task,a.government_source_response_id) === slotKey(b.system_id,b.topic_id,b.task,b.government_source_response_id) && a.opposition_source_response_id === b.opposition_source_response_id;
 export async function loadCoverage(db: D1Database): Promise<Coverage> {
   const [systems,topics,slots,oppositions,pool,prompts,claims] = await Promise.all([
-    rows<SystemInfo>(db,'SELECT * FROM systems WHERE active=1 ORDER BY display_name'),
+    rows<SystemInfo>(db,'SELECT * FROM current_systems WHERE active=1 ORDER BY display_name'),
     rows<TopicRow>(db,'SELECT id,motion,category FROM topics WHERE active=1 ORDER BY id'),
     rows<SlotRow>(db,`SELECT system_id,topic_id,task,coalesce(government_source_response_id,'') std,sum(CASE WHEN ${activeResponseSQL('r')} THEN active ELSE 0 END) active_runs,max(sample) top_sample FROM responses r WHERE r.task IN ('government','opposition','rebuttal') GROUP BY system_id,topic_id,task,std`),
     rows<CaseRow>(db,`SELECT r.id,r.system_id,r.topic_id,c.case_json FROM responses r JOIN structured_cases c ON c.response_id=r.id WHERE r.active=1 AND r.task='opposition' AND c.status='ready' ORDER BY r.sample,r.id`),
@@ -107,9 +107,16 @@ function planFor(coverage: Coverage, candidate: Candidate): RunPlan {
   }
   return {...candidate,system,topic,rendered_prompt:renderPrompt(candidate.task,prompt.template,inputs),prompt_revision_id:prompt.id,prompt_version:prompt.version,upstream};
 }
-export async function runBoard(db: D1Database, systemId?: string, exclude?: string): Promise<RunBoard> {
+function covered(coverage: Coverage, candidate: Candidate) {
+  return coverage.slots.some(s => s.active_runs > 0 && s.system_id === candidate.system_id &&
+    s.topic_id === candidate.topic_id && s.task === candidate.task && s.std === (candidate.government_source_response_id || ''));
+}
+export async function runBoard(db: D1Database, systemId?: string, exclude?: string, uncovered = false): Promise<RunBoard> {
   const coverage=await loadCoverage(db);
-  const ranked=rankCandidates(coverage,unitRandom,systemId);
+  // Use the same motion/side order across models so even a short batch produces a judgeable pair.
+  const ranked = uncovered
+    ? buildCandidates(coverage, systemId).filter(c => !covered(coverage, c))
+    : rankCandidates(coverage, unitRandom, systemId);
   const best=ranked.find(c=>slotKey(c.system_id,c.topic_id,c.task,c.government_source_response_id)!==exclude) || ranked[0];
   return {recommendation:best ? planFor(coverage,best) : null,systems:coverage.systems,
     queue:coverage.claims.map(c=>({...JSON.parse(c.plan_snapshot) as RunPlan,claim_id:c.id,claimed_at:c.claimed_at}))};
@@ -118,9 +125,12 @@ export async function claimRun(db: D1Database, input: unknown): Promise<RunClaim
   const slot=runSlotSchema.parse(input), coverage=await loadCoverage(db);
   const candidate=buildCandidates(coverage).find(c=>sameSlot(c,slot));
   if (!candidate) throw new HttpError(409,'That run is no longer executable. Load another recommendation.');
+  if (slot.uncovered && covered(coverage, candidate)) throw new HttpError(409, 'That slot is already covered');
   // Include all historical sample reservations, even retired rebuttal pipeline rows.
   const top=await one<{sample:number}>(db,`SELECT max(sample) sample FROM (SELECT sample FROM responses WHERE system_id=? AND topic_id=? AND task=? UNION ALL SELECT sample FROM run_claims WHERE system_id=? AND topic_id=? AND task=? AND status='open')`,candidate.system_id,candidate.topic_id,candidate.task,candidate.system_id,candidate.topic_id,candidate.task);
-  candidate.sample=(top?.sample || 0)+1;
+  const sample = (top?.sample || 0) + 1;
+  if (slot.uncovered && candidate.sample !== sample) throw new HttpError(409, 'Coverage changed. Reload the queue.');
+  candidate.sample = sample;
   const plan=planFor(coverage,candidate), id=crypto.randomUUID();
   const stored=await db.prepare(`INSERT OR IGNORE INTO run_claims(id,system_id,topic_id,task,government_source_response_id,opposition_source_response_id,sample,rendered_prompt,prompt_revision_id,plan_snapshot) VALUES(?,?,?,?,?,?,?,?,?,?)`).bind(id,candidate.system_id,candidate.topic_id,candidate.task,candidate.government_source_response_id,candidate.opposition_source_response_id,candidate.sample,plan.rendered_prompt,plan.prompt_revision_id,JSON.stringify(plan)).run();
   if (!stored.meta.changes) throw new HttpError(409,'Another tab reserved this sample. Load another recommendation.');

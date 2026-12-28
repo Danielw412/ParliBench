@@ -19,7 +19,8 @@ export function matchupStatement(db: D1Database) {
   return db.prepare(`INSERT OR IGNORE INTO matchups(id,response_low,response_high)
     SELECT a.id||'~'||b.id,a.id,b.id FROM responses a JOIN responses b
     ON a.id<b.id AND a.system_id<>b.system_id AND a.topic_id=b.topic_id AND a.task=b.task
-    AND coalesce(a.standardized_task_id,'')=coalesce(b.standardized_task_id,'') WHERE ${activeResponseSQL('a')} AND (a.task<>'rebuttal' OR a.government_source_response_id=b.government_source_response_id)`);
+    AND coalesce(a.standardized_task_id,'')=coalesce(b.standardized_task_id,'') JOIN systems sa ON sa.id=a.system_id JOIN systems sb ON sb.id=b.system_id AND sa.baseline=sb.baseline
+    WHERE ${activeResponseSQL('a')} AND (a.task<>'rebuttal' OR a.government_source_response_id=b.government_source_response_id)`);
 }
 export async function bulkImport(db: D1Database, input: unknown, claimId?: string) {
   const data = importSchema.parse(input);
@@ -53,7 +54,11 @@ export async function bulkImport(db: D1Database, input: unknown, claimId?: strin
     task.case_text = validateBlindText(task.case_text, identities);
   }
   for (const run of data.responses) {
-    requireRef(systems, run.system_id, 'system'); requireRef(topics, run.topic_id, 'topic');
+    const system = requireRef(systems, run.system_id, 'system');
+    if (system.baseline && (run.interface !== system.interface || run.reasoning !== system.reasoning || run.configuration !== system.configuration)) {
+      throw new Error('Response settings do not match the base model');
+    }
+    requireRef(topics, run.topic_id, 'topic');
     if ((run.task === 'standardized_rebuttal') !== !!run.standardized_task_id) throw new Error('Standardized rebuttal requires a standardized_task_id; other tasks must omit it');
     if (run.standardized_task_id && requireRef(standards, run.standardized_task_id, 'standardized task').topic_id !== run.topic_id) throw new Error('Standardized task topic does not match');
     if (run.task === 'prediction') requireRef(predictions, run.id, 'prediction relationship');
@@ -103,7 +108,7 @@ export async function bulkImport(db: D1Database, input: unknown, claimId?: strin
   for (const vote of data.ai_votes) {
     requireRef(judges, vote.judge_id, 'AI judge');
     const a = requireRef(runs, vote.response_a, 'response A'), b = requireRef(runs, vote.response_b, 'response B');
-    if (!sameTask(a, b)) throw new Error('AI vote responses must be different systems on the same topic/task/case');
+    if (systems.get(a.system_id)?.baseline !== systems.get(b.system_id)?.baseline || !sameTask(a, b)) throw new Error('AI vote responses must be different systems on the same topic/task/case');
     validateMetrics(a.task, vote.metrics);
     const low = a.id < b.id ? a.id : b.id, high = a.id < b.id ? b.id : a.id, sign = a.id < b.id ? 1 : -1;
     const matchupId = `${low}~${high}`;

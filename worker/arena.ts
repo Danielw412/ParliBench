@@ -41,7 +41,7 @@ export async function nextMatch(db: D1Database, user: User, filters: Filters): P
     matchup_counts AS (SELECT aa.matchup_id,count(*) n FROM human_votes hv JOIN arena_assignments aa ON aa.id=hv.id GROUP BY aa.matchup_id)
     SELECT m.id,m.response_low,m.response_high,t.motion,t.category,r.task,r.system_id a,r2.system_id b,pool.core_case_json context
     FROM matchups m JOIN responses r ON r.id=m.response_low JOIN responses r2 ON r2.id=m.response_high
-    JOIN systems s ON s.id=r.system_id JOIN systems s2 ON s2.id=r2.system_id JOIN topics t ON t.id=r.topic_id
+    JOIN current_systems s ON s.id=r.system_id JOIN current_systems s2 ON s2.id=r2.system_id JOIN topics t ON t.id=r.topic_id
     LEFT JOIN rebuttal_pool pool ON pool.government_response_id=r.government_source_response_id
     LEFT JOIN judged_pairs jp ON jp.sa=min(r.system_id,r2.system_id) AND jp.sb=max(r.system_id,r2.system_id)
     LEFT JOIN system_exposure e1 ON e1.system_id=r.system_id LEFT JOIN system_exposure e2 ON e2.system_id=r2.system_id

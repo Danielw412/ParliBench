@@ -14,6 +14,8 @@ async function call<T>(path:string, method='GET', body?:unknown, token?:string):
   const result = await response.json() as {error?:string};
   if(!response.ok) throw new Error(`${response.status}: ${result.error}`); return result as T;
 }
+const existing = await call<{id:string;baseline:number}[]>('/systems');
+if (existing.some(s => s.baseline)) throw new Error('Demo seeding would add fictional votes to the base-model Arena. Use a separate local database.');
 const usernames = ['demo_debater','demo_observer','demo_debater_two','demo_observer_two'];
 const accounts:{token:string;user:User}[] = [];
 for (const [i,username] of usernames.entries()) {
@@ -25,7 +27,6 @@ for (const [i,username] of usernames.entries()) {
 // mirroring the migration that promoted the founding account in production.
 const admin = accounts[0];
 if (!admin.user.is_admin) execFileSync('node',['scripts/grant-admin.mjs',usernames[0]],{stdio:'inherit'});
-const existing = await call<{id:string}[]>('/systems');
 if (!existing.some(s => s.id === 'demo-atlas')) {
   // Split AI votes from corpus to keep imports comfortable on lower D1 query quotas.
   await call('/admin/import','POST',{...data,ai_votes:[]},admin.token);

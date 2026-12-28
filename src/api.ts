@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
-const API = (import.meta.env.VITE_API_URL || (import.meta.env.DEV ? '/api' : '')).replace(/\/$/, '');
+const API = import.meta.env.BASE_URL + 'api';
 export const sessionKey = 'parlibench.session.v1';
 export class ApiError extends Error { constructor(message: string, public status: number) { super(message); } }
 export async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
-  if (!API) throw new Error('Backend URL is not configured. Set VITE_API_URL when building the frontend.');
   const headers = new Headers(options.headers);
   if (options.body) headers.set('Content-Type', 'application/json');
   const token = localStorage.getItem(sessionKey);

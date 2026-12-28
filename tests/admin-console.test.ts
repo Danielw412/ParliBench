@@ -73,7 +73,7 @@ describe('Administrator console',()=> {
     expect(stats).toHaveLength(4);
     for (const system of stats) {
       expect(system).toMatchObject({responses:8,active_responses:8,government:4,opposition:4,rebuttal:0,topics_covered:4,extraction_ready:8,matchups:24});
-      expect(system.ai_votes).toBe(data.ai_votes.filter(v=>[v.response_a,v.response_b].some(r=>String(r).startsWith(`${system.id}-`) && !String(r).startsWith(`${system.id}-tools`))).length);
+      expect(system.ai_votes).toBe(data.ai_votes.filter(v=>[v.response_a,v.response_b].some(r=>String(r).startsWith(`${system.id}-`))).length);
       expect(system.combined?.comparisons).toBeGreaterThan(0);
     }
     expect(stats.find(s=>s.id==='demo-atlas')!.judges).toBe(1);
@@ -121,10 +121,10 @@ describe('Administrator console',()=> {
       responses:[response('reassign-a','demo-orbit','reassign-topic'),response('reassign-b','demo-cedar','reassign-topic'),response('reassign-c','demo-atlas','reassign-topic',2)]});
     expect(await status('/admin/responses/reassign-a','PUT',{system_id:'demo-cedar'})).toBe(409);
     expect(await status('/admin/responses/reassign-a','PUT',{system_id:'missing-system'})).toBe(400);
-    await admin('/admin/responses/reassign-a','PUT',{system_id:'demo-atlas-tools',reason:'Recorded under the wrong configuration'});
+    await admin('/admin/responses/reassign-a','PUT',{system_id:'demo-birch',reason:'Recorded under the wrong configuration'});
     const detail=await admin<ResponseDetail>('/admin/responses/reassign-a/detail');
-    expect([detail.response.system_id,detail.response.provenance_revision,detail.counts.matchups]).toEqual(['demo-atlas-tools',2,2]);
-    expect(await status('/admin/responses/reassign-c','PUT',{system_id:'demo-atlas-tools'})).toBe(409);
+    expect([detail.response.system_id,detail.response.provenance_revision,detail.counts.matchups]).toEqual(['demo-birch',2,2]);
+    expect(await status('/admin/responses/reassign-c','PUT',{system_id:'demo-birch'})).toBe(409);
     expect(await status('/admin/responses/reassign-c','PUT',{sample:1})).toBe(200);
     expect(await status('/admin/responses/reassign-a','PUT',{system_id:'demo-atlas',sample:1})).toBe(409);
   });
@@ -184,7 +184,7 @@ describe('Administrator console',()=> {
     const released=await admin<RunClaim>('/admin/runs','POST',slot);
     await admin(`/admin/runs/${released.claim_id}/release`,'POST');
     const runs=await admin<Page<RunHistoryRow>>('/admin/runs?status=released');
-    expect(runs.rows.map(r=>[r.id,r.system_name,r.prompt_version])).toEqual([[released.claim_id,'Orbit / Workspace [DEMO]',1]]);
+    expect(runs.rows.map(r=>[r.id,r.system_name,r.prompt_version])).toEqual([[released.claim_id,'Orbit [DEMO]',1]]);
     const open=await admin<RunClaim>('/admin/runs','POST',slot);
     expect(await status(`/admin/runs/${open.claim_id}`,'DELETE')).toBe(409);
     await admin(`/admin/runs/${released.claim_id}`,'DELETE');

@@ -3,7 +3,10 @@ import { HttpError, one } from './db';
 import { extractorJsonSchema, geminiHttpError } from './extractor';
 
 export interface ExtractorEnv { GEMINI_API_KEY?: string; GEMINI_EXTRACTOR_MODELS?: string; }
-export const defaultExtractorModels = ['gemini-3.8-flash','gemini-3.7-flash','gemini-3.6-flash','gemini-3.5-flash-lite'];
+export function extractorModels(env: ExtractorEnv) {
+  if (!env.GEMINI_API_KEY) return [];
+  return env.GEMINI_EXTRACTOR_MODELS?.split(',').map(v => v.trim()).filter(Boolean) ?? [];
+}
 export async function storeCase(db: D1Database, responseId: string, value: StructuredCase | null, method: string, error: string | null, userId: string | null = null, expectedRevision?: number) {
   const serialized = value ? JSON.stringify(structuredCaseSchema.parse(value)) : null;
   await db.batch([
@@ -22,7 +25,7 @@ export async function extractCase(db: D1Database, responseId: string, env: Extra
   let value = parseCase(run.raw_output), method = 'headings';
   const failures: string[] = [];
   if (!value && env.GEMINI_API_KEY) {
-    for (const model of (env.GEMINI_EXTRACTOR_MODELS?.split(',').map(v => v.trim()).filter(Boolean) || defaultExtractorModels)) {
+    for (const model of extractorModels(env)) {
       try {
         const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
           method: 'POST', headers: { 'Content-Type':'application/json', 'x-goog-api-key':env.GEMINI_API_KEY }, signal: AbortSignal.timeout(6000),

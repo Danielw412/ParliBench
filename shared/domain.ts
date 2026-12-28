@@ -24,12 +24,13 @@ export const VOTE_OPTIONS = [{ value: 2, label: 'A much better', short: 'A ++' }
 export type UserType = 'Parliamentary Debater' | 'Non-Parliamentary Debater';
 export interface User { id: string; username: string; user_type: UserType; reveal_names: number; is_admin: number; }
 export interface AccountRow { id: string; username: string; user_type: UserType; created_at: string; is_admin: number; }
-export interface SystemInfo { id: string; display_name: string; provider: string; model: string; interface: string; reasoning: string | null; configuration: string; active: number; }
+export interface SystemInfo { baseline?: number; id: string; display_name: string; provider: string; model: string; interface: string; reasoning: string | null; configuration: string; active: number; }
 export interface RankingRow {
+  model?: string; interface?: string;
   id: string; display_name?: string; provider?: string; score: number; rating: number; win_rate: number;
   comparisons: number; ci: [number, number]; rating_ci: [number, number]; low_confidence: boolean; component: number;
 }
-export interface Leaderboard { rows: RankingRow[]; comparisons: number; method: string; source_weights: { human: number; ai: number }; missing_source?: string; }
+export interface Leaderboard { baseline: boolean; rows: RankingRow[]; comparisons: number; method: string; source_weights: { human: number; ai: number }; missing_source?: string; }
 export interface ArenaMatch {
   id: string; motion: string; category: string; task: Task; metrics: Metric[];
   a: string; b: string; context: string | null;

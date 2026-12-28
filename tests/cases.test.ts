@@ -2,7 +2,7 @@ import { describe, expect, it, vi, afterEach } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { coreCaseForRebuttal, parseCase, structuredCaseSchema, caseMarkdown } from '../shared/cases';
 import { renderPrompt } from '../worker/prompts';
-import { defaultExtractorModels, extractCase } from '../worker/cases';
+import { extractCase } from '../worker/cases';
 import { extractorJsonSchema, geminiHttpError } from '../worker/extractor';
 import { demoCase } from '../scripts/demo-data';
 
@@ -49,11 +49,13 @@ function extractionDB(input:string) {
 }
 afterEach(()=>vi.unstubAllGlobals());
 describe('optional Gemini extraction',()=> {
+  const models = ['test-a','test-b','test-c','test-d'];
+  const env = { GEMINI_API_KEY: 'test-key', GEMINI_EXTRACTOR_MODELS: models.join(',') };
   it('sends a compact generation shape while preserving strict local validation',async()=> {
     const expected=parseCase(raw)!;
     const fetch=vi.fn().mockResolvedValue(Response.json({candidates:[{content:{parts:[{text:JSON.stringify(expected)}]}}]}));
     vi.stubGlobal('fetch',fetch);
-    await extractCase(extractionDB('Preamble\n'+raw).db,'response',{GEMINI_API_KEY:'test-key'});
+    await extractCase(extractionDB('Preamble\n'+raw).db,'response',env);
     const body=JSON.parse(fetch.mock.calls[0][1].body);
     expect(body.generationConfig.responseJsonSchema).toEqual(extractorJsonSchema);
     const schema=JSON.stringify(extractorJsonSchema);
@@ -69,7 +71,7 @@ describe('optional Gemini extraction',()=> {
       const fetch=vi.fn().mockImplementation(async()=>Response.json({error:{status:'INVALID_ARGUMENT',message:'responseJsonSchema is too complex test-key'}},{status:400}));
       vi.stubGlobal('fetch',fetch);
       const observed=extractionDB('Free-form case');
-      await extractCase(observed.db,'response',{GEMINI_API_KEY:'test-key'});
+      await extractCase(observed.db,'response',env);
       expect(observed.writes[0][4]).toContain('HTTP 400: INVALID_ARGUMENT: responseJsonSchema is too complex [redacted]');
       expect(JSON.stringify(log.mock.calls)).not.toContain('test-key');
       expect(log).toHaveBeenCalledTimes(4);
@@ -84,12 +86,13 @@ describe('optional Gemini extraction',()=> {
     const invalid=parseCase(raw)!;invalid.contentions[0].warrants=[];
     vi.stubGlobal('fetch',vi.fn().mockImplementation(async()=>Response.json({candidates:[{content:{parts:[{text:JSON.stringify(invalid)}]}}]})));
     const observed=extractionDB('Preamble\n'+raw);
-    await extractCase(observed.db,'response',{GEMINI_API_KEY:'test-key'});
+    await extractCase(observed.db,'response',env);
     expect(observed.writes[0][1]).toBe('failed');
   });
   it('does not call Gemini when headings parse or no key is configured',async()=> {
     const fetch=vi.fn();vi.stubGlobal('fetch',fetch);
-    await extractCase(extractionDB(raw).db,'response',{GEMINI_API_KEY:'test-key'});
+    await extractCase(extractionDB(raw).db,'response',env);
+    await extractCase(extractionDB('Free-form case').db,'response',{GEMINI_API_KEY:'test-key'});
     const missing=extractionDB('Free-form case');await extractCase(missing.db,'response');
     expect(fetch).not.toHaveBeenCalled();expect(missing.writes[0][1]).toBe('failed');
   });
@@ -98,15 +101,15 @@ describe('optional Gemini extraction',()=> {
     const fetch=vi.fn().mockResolvedValueOnce(new Response('',{status:404})).mockResolvedValueOnce(new Response('',{status:503})).mockResolvedValueOnce(new Response('',{status:429})).mockResolvedValueOnce(Response.json({candidates:[{content:{parts:[{text:JSON.stringify(expected)}]}}]}));
     vi.stubGlobal('fetch',fetch);
     const observed=extractionDB('Preamble forces model fallback\n'+raw);
-    await extractCase(observed.db,'response',{GEMINI_API_KEY:'test-key'});
-    expect(fetch.mock.calls.map(c=>String(c[0]).split('/models/')[1].split(':')[0])).toEqual(defaultExtractorModels);
-    expect(observed.writes[0][1]).toBe('ready');expect(observed.writes[0][3]).toBe(defaultExtractorModels[3]);
+    await extractCase(observed.db,'response',env);
+    expect(fetch.mock.calls.map(c=>String(c[0]).split('/models/')[1].split(':')[0])).toEqual(models);
+    expect(observed.writes[0][1]).toBe('ready');expect(observed.writes[0][3]).toBe(models[3]);
     expect(JSON.parse(observed.writes[0][2] as string)).toEqual(expected);
   });
   it('rejects invented wording and records all fallback failures',async()=> {
     const wrong=parseCase(raw)!;wrong.contentions[0].claim='Invented by the extractor.';
     const fetch=vi.fn().mockImplementation(async()=>Response.json({candidates:[{content:{parts:[{text:JSON.stringify(wrong)}]}}]}));vi.stubGlobal('fetch',fetch);
-    const observed=extractionDB('Preamble\n'+raw);await extractCase(observed.db,'response',{GEMINI_API_KEY:'test-key'});
+    const observed=extractionDB('Preamble\n'+raw);await extractCase(observed.db,'response',env);
     expect(fetch).toHaveBeenCalledTimes(4);expect(observed.writes[0][1]).toBe('failed');expect(observed.writes[0][4]).toContain('changed original wording');
   });
 });

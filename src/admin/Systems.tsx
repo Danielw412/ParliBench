@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowLeftIcon } from '@phosphor-icons/react/dist/csr/ArrowLeft';
 import { ArrowUpRightIcon } from '@phosphor-icons/react/dist/csr/ArrowUpRight';
-import { CopyIcon } from '@phosphor-icons/react/dist/csr/Copy';
+import { baseModel, presets } from '../../shared/models';
 import { PlusIcon } from '@phosphor-icons/react/dist/csr/Plus';
 import { api } from '../api';
 import { EmptyState } from '../components';
@@ -12,8 +12,8 @@ import { ActiveBadge, adminLink, DeleteButton, fmt, Section, SectionHead, Stat, 
 
 export default function Systems() {
   const query = useQueryState(), selected = query.get('system'), creating = query.get('new') === '1';
-  if (creating) return <CreateSystem cloneFrom={query.get('clone')} onDone={id => query.set({ new: null, clone: null, system: id || null }, true)} />;
-  if (selected) return <SystemDetailView key={selected} id={selected} onBack={() => query.set({ system: null }, true)} onClone={() => query.set({ system: null, new: '1', clone: selected }, true)} />;
+  if (creating) return <CreateSystem onDone={id => query.set({ new: null, system: id || null }, true)} />;
+  if (selected) return <SystemDetailView key={selected} id={selected} onBack={() => query.set({ system: null }, true)} />;
   return <SystemList onCreate={() => query.set({ new: '1' }, true)} />;
 }
 
@@ -25,67 +25,59 @@ export function ScoreLine({ summary }: { summary: ScoreSummary | null }) {
 function SystemList({ onCreate }: { onCreate: () => void }) {
   const stats = useAdminData<SystemStats[]>('/admin/system-stats'), list = stats.data;
   return <section>
-    <SectionHead title="Systems" description="Each model configuration under test, with its coverage, judging volume, and current rankings. Open one to edit its configuration, clone it, or delete it." actions={<button className="button dark" onClick={onCreate}><PlusIcon size={15} />New system</button>} />
-    <Section loading={stats.loading && !list} error={list ? '' : stats.error} retry={stats.reload}>{list && (list.length ? <div className="table-scroll"><table className="admin-table">
-      <thead><tr><th scope="col">System</th><th scope="col">Status</th><th scope="col" className="num">Responses</th><th scope="col">By task</th><th scope="col" className="num">Topics</th>
-        <th scope="col" className="num">Human / AI votes</th><th scope="col">Human score</th><th scope="col">Combined score</th><th scope="col" className="num">Avg duration</th><th scope="col">Last response</th></tr></thead>
-      <tbody>{list.map(s => <tr key={s.id}>
-        <td><Link className="row-title" to={adminLink('systems', { system: s.id })}>{s.display_name}</Link><small className="cell-note">{s.provider} · {s.model}</small></td>
-        <td><ActiveBadge active={s.active} /></td>
-        <td className="num mono">{fmt.n(s.responses)}{s.active_responses !== s.responses && <small className="cell-note">{s.active_responses} active</small>}</td>
-        <td className="mono nowrap">G {s.government} · O {s.opposition} · R {s.rebuttal}{s.legacy > 0 && <small className="cell-note">{s.legacy} legacy</small>}</td>
-        <td className="num mono">{s.topics_covered}</td>
-        <td className="num mono">{fmt.n(s.human_votes)} / {fmt.n(s.ai_votes)}</td>
-        <td><ScoreLine summary={s.human} /></td>
-        <td><ScoreLine summary={s.combined} /></td>
-        <td className="num mono">{fmt.duration(s.avg_duration_ms)}</td>
-        <td className="nowrap">{fmt.ago(s.last_generated_at)}</td>
-      </tr>)}</tbody>
-    </table></div> : <EmptyState title="No systems yet">Create a system configuration to start recording runs.</EmptyState>)}</Section>
-    <p className="caption table-caption">Scores use Overall Preference, recalculated live. Votes count every judgment that involved the system. Topics counts motions with a Government or Opposition case.</p>
+    <SectionHead title="Models" description="Register each model once. The runner picks up active models automatically." actions={<button className="button dark" onClick={onCreate}><PlusIcon size={15} />Add model</button>} />
+    <Section loading={stats.loading && !list} error={list ? '' : stats.error} retry={stats.reload}>{list && <>
+      {list.some(s => s.baseline) ? <ModelTable models={list.filter(s => s.baseline)} /> :
+        <EmptyState title="No base models registered">Add a model here or run the benchmark from your terminal to register the defaults.</EmptyState>}
+      {list.some(s => !s.baseline) && <details className="methodology">
+        <summary>Previous configurations</summary>
+        <p className="page-description">These results stay separate. The first base model switches the leaderboard, Arena and run queue to base models.</p>
+        <ModelTable models={list.filter(s => !s.baseline)} />
+      </details>}
+    </>}</Section>
   </section>;
 }
 
-const FIELDS: { key: keyof SystemInfo; label: string; optional?: boolean; wide?: boolean; multiline?: boolean }[] = [
-  { key: 'display_name', label: 'Display name' }, { key: 'provider', label: 'Provider' }, { key: 'model', label: 'Underlying model' }, { key: 'interface', label: 'Product / interface' },
-  { key: 'reasoning', label: 'Reasoning setting', optional: true }, { key: 'configuration', label: 'Tools / configuration notes', optional: true, wide: true, multiline: true },
-];
-function SystemForm({ initial, creating, busy, onSubmit }: { initial: SystemInfo; creating: boolean; busy: boolean; onSubmit: (value: SystemInfo) => void }) {
-  const [value, setValue] = useState(initial), [touchedId, setTouchedId] = useState(!creating);
-  const slug = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80);
-  const update = (key: keyof SystemInfo, text: string) => setValue(v => ({ ...v, [key]: text, ...(creating && !touchedId && key === 'display_name' ? { id: slug(text) } : {}) }));
-  function submit(e: FormEvent) { e.preventDefault(); onSubmit({ ...value, reasoning: value.reasoning?.trim() ? value.reasoning.trim() : null }); }
-  const changed = JSON.stringify(value) !== JSON.stringify(initial);
-  return <form className="admin-form" onSubmit={submit}>
-    {creating && <label>Unique system ID<span className="muted"> · letters, digits, - and _; cannot change later</span><input value={value.id} pattern="[a-zA-Z0-9][a-zA-Z0-9_\-]{0,79}" onChange={e => { setTouchedId(true); setValue(v => ({ ...v, id: e.target.value })); }} required /></label>}
-    {FIELDS.map(f => <label key={f.key} className={f.wide ? 'wide' : ''}>{f.label}{f.optional && <span className="muted"> · optional</span>}
-      {f.multiline ? <textarea rows={3} value={String(value[f.key] ?? '')} onChange={e => update(f.key, e.target.value)} /> : <input value={String(value[f.key] ?? '')} onChange={e => update(f.key, e.target.value)} required={!f.optional} />}</label>)}
-    <label className="check-setting"><input type="checkbox" checked={!!value.active} onChange={e => setValue(v => ({ ...v, active: e.target.checked ? 1 : 0 }))} />Active: eligible for new runs and Arena matchups</label>
-    <div className="wide"><button className="button dark" disabled={busy || (!creating && !changed)}>{busy ? 'Saving…' : creating ? 'Create system' : 'Save configuration'}</button></div>
-  </form>;
+function ModelTable({ models }: { models: SystemStats[] }) {
+  return <div className="table-scroll"><table className="admin-table">
+    <thead><tr><th>Model</th><th>Status</th><th>Responses</th><th>Motions</th><th>Human score</th><th>Last response</th></tr></thead>
+    <tbody>{models.map(s => <tr key={s.id}>
+      <td><Link className="row-title" to={adminLink('systems', { system: s.id })}>{s.display_name}</Link><small className="cell-note">{s.interface}</small></td>
+      <td><ActiveBadge active={s.active} /></td>
+      <td className="mono">{fmt.n(s.responses)}</td><td className="mono">{fmt.n(s.topics_covered)}</td>
+      <td><ScoreLine summary={s.human} /></td><td>{fmt.ago(s.last_generated_at)}</td>
+    </tr>)}</tbody>
+  </table></div>;
 }
 
-function CreateSystem({ cloneFrom, onDone }: { cloneFrom: string; onDone: (id?: string) => void }) {
-  const source = useAdminData<SystemInfo[]>(cloneFrom ? '/systems' : null), action = useAction();
-  const base = source.data?.find(s => s.id === cloneFrom);
-  const empty: SystemInfo = { id: '', display_name: '', provider: '', model: '', interface: '', reasoning: null, configuration: '', active: 1 };
-  const initial = base ? { ...base, id: `${base.id}-copy`, display_name: `${base.display_name} (copy)` } : empty;
+function CreateSystem({ onDone }: { onDone: (id?: string) => void }) {
+  const [model, setModel] = useState(''), action = useAction();
+  function submit(e: FormEvent) {
+    e.preventDefault();
+    void action.run(async () => {
+      const system = baseModel(model.trim());
+      await api('/admin/import', { method: 'POST', body: JSON.stringify({ systems: [system] }) });
+      onDone(system.id);
+    });
+  }
   return <section>
-    <button className="text-button back-link" onClick={() => onDone()}><ArrowLeftIcon size={15} /> All systems</button>
-    <SectionHead title={base ? `Clone ${base.display_name}` : 'New system'} description="A system is one exact configuration: provider, model, interface, reasoning, and tools. Record a variant as its own system so rankings never mix configurations." />
-    {cloneFrom && !base ? <Section loading={source.loading} error={source.error}>{null}</Section>
-      : <SystemForm key={initial.id} initial={initial} creating busy={action.busy} onSubmit={value => void action.run(async () => { await api('/admin/import', { method: 'POST', body: JSON.stringify({ systems: [value] }) }); onDone(value.id); })} />}
-    {action.feedback}
+    <button className="text-button back-link" onClick={() => onDone()}><ArrowLeftIcon size={15} /> All models</button>
+    <SectionHead title="Add a model" description="GPT models use Codex. Claude models use Claude Code. Both run at high effort in a fresh session with tools disabled." />
+    <form className="admin-form" onSubmit={submit}>
+      <label>Model ID<input list="model-ids" value={model} onChange={e => setModel(e.target.value)} required placeholder={Object.keys(presets)[0]} /></label>
+      <datalist id="model-ids">{Object.entries(presets).map(([id,label]) => <option key={id} value={id}>{label}</option>)}</datalist>
+      <div className="wide">{action.feedback}<button className="button dark" disabled={action.busy}>Add model</button></div>
+    </form>
   </section>;
 }
 
-function SystemDetailView({ id, onBack, onClone }: { id: string; onBack: () => void; onClone: () => void }) {
+function SystemDetailView({ id, onBack }: { id: string; onBack: () => void }) {
   const detail = useAdminData<SystemDetail>(`/admin/system-stats/${encodeURIComponent(id)}`), action = useAction();
   const d = detail.data, s = d?.system;
-  const back = <button className="text-button back-link" onClick={onBack}><ArrowLeftIcon size={15} /> All systems</button>;
+  const back = <button className="text-button back-link" onClick={onBack}><ArrowLeftIcon size={15} /> All models</button>;
   if (!d || !s) return <section>{back}<Section loading={detail.loading} error={detail.error} retry={detail.reload}>{null}</Section></section>;
   const save = (value: SystemInfo, message: string) => action.run(async () => { await api(`/admin/systems/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(value) }); detail.reload(); }, message);
-  const record: SystemInfo = { id: s.id, display_name: s.display_name, provider: s.provider, model: s.model, interface: s.interface, reasoning: s.reasoning, configuration: s.configuration, active: s.active };
+  const record: SystemInfo = { baseline: s.baseline, id: s.id, display_name: s.display_name, provider: s.provider, model: s.model, interface: s.interface, reasoning: s.reasoning, configuration: s.configuration, active: s.active };
   const activeTopics = d.topics.filter(t => t.active).length;
   return <section>
     {back}
@@ -94,7 +86,6 @@ function SystemDetailView({ id, onBack, onClone }: { id: string; onBack: () => v
         <h2>{s.display_name}</h2><code className="cell-note">{s.id}</code></div>
       <div className="row-actions">
         <button className="button" disabled={action.busy} onClick={() => void save({ ...record, active: s.active ? 0 : 1 }, s.active ? 'System deactivated. Its results stay in rankings; it leaves new runs and matchups.' : 'System activated.')}>{s.active ? 'Deactivate' : 'Activate'}</button>
-        <button className="button" onClick={onClone}><CopyIcon size={15} />Clone</button>
         <Link className="button" to={adminLink('responses', { system: s.id })}>Responses</Link>
         <Link className="button" to={`/systems/${s.id}`}>Public page <ArrowUpRightIcon size={14} /></Link>
         <DeleteButton kind="system" id={s.id} label="Delete…" onDeleted={onBack} />
@@ -115,7 +106,17 @@ function SystemDetailView({ id, onBack, onClone }: { id: string; onBack: () => v
         {r.summary?.comparisons ? <><span className="score-cell"><strong>{r.summary.score.toFixed(1)}</strong><span className="interval-track" title={`95% interval: ${r.summary.ci[0].toFixed(1)}–${r.summary.ci[1].toFixed(1)}`}><span className="interval-range" style={{ left: `${r.summary.ci[0]}%`, width: `${r.summary.ci[1] - r.summary.ci[0]}%` }} /><span className="interval-point" style={{ left: `${r.summary.score}%` }} /></span></span>
           <small className="cell-note">Rank {r.summary.rank} · {r.summary.comparisons} ballots · rating {Math.round(r.summary.rating)} · win share {fmt.pct(r.summary.win_rate)}{r.summary.low_confidence ? ' · low confidence' : ''}</small></> : <span className="muted">No comparisons</span>}
       </div>)}</div></div>
-      <div><h3>Configuration</h3><SystemForm key={JSON.stringify(record)} initial={record} creating={false} busy={action.busy} onSubmit={value => void save(value, 'Configuration saved. Recorded responses keep the configuration they ran with.')} /></div>
+      <div><h3>Model details</h3>
+        <p className="page-description">{s.model} · {s.interface} · {s.reasoning || 'Default effort'}</p>
+        <p className="caption">{s.configuration}</p>
+        <form className="admin-form" key={s.display_name} onSubmit={e => {
+          e.preventDefault();
+          void save({ ...record, display_name: String(new FormData(e.currentTarget).get('name')) }, 'Display name saved.');
+        }}>
+          <label className="wide">Display name<input name="name" defaultValue={s.display_name} required /></label>
+          <div><button className="button" disabled={action.busy}>Rename</button></div>
+        </form>
+      </div>
     </div>
     <h3>Coverage by motion</h3>
     <div className="table-scroll"><table className="admin-table">

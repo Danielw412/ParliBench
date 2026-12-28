@@ -21,11 +21,31 @@ export const metricOptions: [string, string][] = [['overall', 'Overall Preferenc
 // Sparse or disconnected data is flagged; established estimates need no label.
 export function Confidence({ row }: { row: RankingRow }) { return row.low_confidence ? <span className="confidence">Low confidence</span> : null; }
 export function ScoreInterval({ row }: { row: RankingRow }) {
+  if (!row.comparisons) return <span className="muted">Unranked</span>;
   return <div className="score-cell"><strong>{row.score.toFixed(1)}</strong><div className="interval-track" title={`95% interval: ${row.ci[0].toFixed(1)}–${row.ci[1].toFixed(1)}`}><span className="interval-range" style={{ left: `${row.ci[0]}%`, width: `${row.ci[1] - row.ci[0]}%` }} /><span className="interval-point" style={{ left: `${row.score}%` }} /></div></div>;
 }
-export function RankingTable({ rows, compact = false }: { rows: RankingRow[]; compact?: boolean }) {
-  if (!rows.length) return <EmptyState title="No systems yet">Import a benchmark dataset to begin.</EmptyState>;
-  return <div className="table-scroll"><table className={`ranking-table ${compact ? 'compact' : ''}`}><thead><tr><th scope="col">Rank</th><th scope="col">System / configuration</th><th scope="col">Score <span className="muted">/ 100</span></th>{!compact && <><th scope="col">Rating</th><th scope="col">Win share</th></>}<th scope="col">Comparisons</th>{!compact && <th scope="col">95% interval</th>}</tr></thead><tbody>{rows.map((row, i) => <tr key={row.id}><td className="rank">{row.comparisons ? String(i + 1).padStart(2, '0') : '—'}</td><td><Link className="system-link" to={`/systems/${row.id}`}>{row.display_name || row.id}<ArrowRightIcon size={14} /></Link><span className="system-provider">{row.provider}</span></td><td><ScoreInterval row={row} /></td>{!compact && <><td className="mono">{Math.round(row.rating)}</td><td className="mono">{row.comparisons ? `${(row.win_rate * 100).toFixed(1)}%` : '—'}</td></>}<td className="mono">{row.comparisons.toLocaleString()}</td>{!compact && <td><span className="mono ci-text">{row.ci[0].toFixed(1)}–{row.ci[1].toFixed(1)}</span><Confidence row={row} /></td>}</tr>)}</tbody></table></div>;
+export function RankingTable({ rows }: { rows: RankingRow[] }) {
+  if (!rows.length) return <EmptyState title="No models yet">The leaderboard will appear here when the first models are registered.</EmptyState>;
+  return <div className="table-scroll">
+    <table className="ranking-table">
+      <thead><tr>
+        <th scope="col" aria-label="Rank">#</th><th scope="col">Model</th>
+        <th scope="col">Score <span className="muted">/ 100</span></th>
+        <th scope="col" className="interval-column">95% interval</th>
+        <th scope="col" className="share-column">Win share</th><th scope="col">Votes</th>
+      </tr></thead>
+      <tbody>{rows.map((row, i) => <tr key={row.id}>
+        <td className="rank">{row.comparisons ? i + 1 : '–'}</td>
+        <td><Link className="system-link" to={`/systems/${row.id}`}>{row.display_name || row.id}<ArrowRightIcon size={14} /></Link>
+          <span className="system-provider">{[row.provider, row.interface].filter(Boolean).join(' · ')}</span>
+        </td>
+        <td><ScoreInterval row={row} />{!!row.comparisons && <Confidence row={row} />}</td>
+        <td className="mono interval-column">{row.comparisons ? row.ci.map(v => v.toFixed(1)).join('–') : '–'}</td>
+        <td className="mono share-column">{row.comparisons ? `${(row.win_rate * 100).toFixed(1)}%` : '–'}</td>
+        <td className="mono">{row.comparisons.toLocaleString()}</td>
+      </tr>)}</tbody>
+    </table>
+  </div>;
 }
 export function VoteScale({ name, value, onChange, skip = false, disabled = false }: { name: string; value: VoteValue | null; onChange: (v: VoteValue | null) => void; skip?: boolean; disabled?: boolean }) {
   return <div className={`vote-scale ${skip ? 'with-skip' : ''}`} role="radiogroup" aria-label={name}>

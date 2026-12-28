@@ -1,3 +1,4 @@
+import { isBaseModel } from '../shared/models';
 import { z } from 'zod';
 import { METRICS, HISTORICAL_METRICS, HISTORICAL_TASKS, RUN_TASKS, TASKS, applicableMetrics } from '../shared/domain';
 import { HttpError } from './db';
@@ -13,6 +14,7 @@ export function validateMetrics(task: string, metrics: Record<string, unknown>) 
   if (Object.keys(metrics).some(m => !allowed.includes(m))) throw new HttpError(400, 'Metric is not applicable to this task');
 }
 export const filterSchema = z.object({
+  scope: z.enum(['current','archive']).default('current'),
   category: z.enum(['all', 'Serious', 'Informal']).default('all'),
   task: z.enum(['all', ...TASKS]).default('all'),
   source: z.enum(['human', 'ai', 'combined']).default('human'),
@@ -20,7 +22,7 @@ export const filterSchema = z.object({
   metric: z.enum(['weighted', 'overall', ...METRICS]).default('overall'),
   judge: id.optional(),
 });
-export const systemSchema = z.object({ id, display_name: short, provider: short, model: short, interface: short, reasoning: short.nullable().default(null), configuration: z.string().max(5000).default(''), active: z.number().int().min(0).max(1).default(1) }).strict();
+export const systemSchema = z.object({ baseline: z.union([z.literal(0), z.literal(1)]).default(0), id, display_name: short, provider: short, model: short, interface: short, reasoning: short.nullable().default(null), configuration: z.string().max(5000).default(''), active: z.number().int().min(0).max(1).default(1) }).strict().refine(s => !s.baseline || isBaseModel(s), 'Use the standard harness and settings for this base model');
 export const topicSchema = z.object({ id, motion: text, category: z.enum(['Serious', 'Informal']), active: z.number().int().min(0).max(1).default(1), metadata_json: z.string().max(10000).refine(s => { try { const v = JSON.parse(s); return v && typeof v === 'object' && !Array.isArray(v); } catch { return false; } }, 'Metadata must be a JSON object').default('{}') }).strict();
 export const responseSchema = z.object({
   id, system_id: id, topic_id: id, task: z.enum([...TASKS, ...HISTORICAL_TASKS]), standardized_task_id: id.nullable().default(null),
@@ -32,7 +34,7 @@ export const responseSchema = z.object({
 }).strict();
 // A scheduled run: which system configuration runs which motion, on which side, continuing which
 // Opposition stage. The sample number and response ID are derived by the backend, never supplied.
-export const runSlotSchema = z.object({system_id:id,topic_id:id,task:z.enum(RUN_TASKS),government_source_response_id:id.nullable().default(null),opposition_source_response_id:id.nullable().default(null)}).strict();
+export const runSlotSchema = z.object({uncovered:z.boolean().optional(),system_id:id,topic_id:id,task:z.enum(RUN_TASKS),government_source_response_id:id.nullable().default(null),opposition_source_response_id:id.nullable().default(null)}).strict();
 export const runResultSchema = responseSchema.pick({raw_output:true,display_output:true,generated_at:true,interface:true,reasoning:true,configuration:true,duration_ms:true,context_id:true}).extend({prompt:text.optional()});
 export const importSchema = z.object({
   systems: z.array(systemSchema).default([]), topics: z.array(topicSchema).default([]),

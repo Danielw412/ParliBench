@@ -3,7 +3,7 @@ import { HttpError, one, rows } from './db';
 import { id, short, text } from './validation';
 import { audit, type Actor } from './audit';
 import { hashPin } from './auth';
-import { extractCase, extractImportedCases, type ExtractorEnv } from './cases';
+import { extractCase, extractImportedCases, extractorModels, type ExtractorEnv } from './cases';
 import { deleteResponseStatements, withDependents } from './admin-delete';
 import { matchupStatement } from './importer';
 import { validateBlindText } from './sanitize';
@@ -91,8 +91,16 @@ export async function correctResponse(db: D1Database, responseId: string, input:
   const reextract = parsed.reextract && ['government', 'opposition'].includes(current.task);
   if (!changes.length && display === null && !reextract) throw new HttpError(400, 'Nothing changed');
   const system = parsed.system_id ?? current.system_id, sample = parsed.sample ?? current.sample;
+  if (changes.some(k => ['system_id','interface','reasoning','configuration'].includes(k))) {
+    const target = await one<SystemInfo>(db, 'SELECT * FROM systems WHERE id=?', system);
+    if (!target) throw new HttpError(400, `Unknown system: ${system}`);
+    const updated = { ...current, ...parsed };
+    if (target.baseline && (updated.interface !== target.interface || updated.reasoning !== target.reasoning || updated.configuration !== target.configuration))
+      throw new HttpError(409, 'Response settings do not match the base model');
+    if (changes.includes('system_id') && target.baseline !== (await one<SystemInfo>(db, 'SELECT baseline FROM systems WHERE id=?', current.system_id))?.baseline)
+      throw new HttpError(409, 'Cannot move a response between previous configurations and base models');
+  }
   if (changes.includes('system_id')) {
-    if (!await one(db, 'SELECT id FROM systems WHERE id=?', system)) throw new HttpError(400, `Unknown system: ${system}`);
     if (current.opposition_source_response_id) throw new HttpError(409, 'A Rebuttal belongs to the system whose own Opposition case it answered. Delete it and record a new run instead.');
     const use = await one<{ rebuttals: number; claims: number; clash: number }>(db, `SELECT (SELECT count(*) FROM responses WHERE opposition_source_response_id=?1) rebuttals,
       (SELECT count(*) FROM run_claims WHERE opposition_source_response_id=?1 AND status='open') claims,
@@ -124,9 +132,9 @@ export async function correctResponse(db: D1Database, responseId: string, input:
       db.prepare(`UPDATE structured_cases SET status='failed',case_json=NULL,method='pending',error='Raw output corrected; extraction pending',revision=revision+1,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE response_id=?`).bind(responseId),
       db.prepare('INSERT OR IGNORE INTO structured_case_revisions(response_id,revision,case_json,method,changed_by) SELECT response_id,revision,case_json,method,? FROM structured_cases WHERE response_id=?').bind(actor.id, responseId),
     ]);
-    if (env.GEMINI_API_KEY) waitUntil(extractImportedCases(db, [responseId], env)); else await extractCase(db, responseId, env);
+    if (extractorModels(env).length) waitUntil(extractImportedCases(db, [responseId], env)); else await extractCase(db, responseId, env);
   }
-  return { saved: true, changed: described, queued_extraction: reextract && !!env.GEMINI_API_KEY };
+  return { saved: true, changed: described, queued_extraction: reextract && extractorModels(env).length > 0 };
 }
 
 const patchSchema = z.object({ display_output: z.string().min(1).max(100000).optional(), active: z.union([z.literal(0), z.literal(1)]).optional() }).strict();
@@ -162,8 +170,8 @@ export async function bulkResponses(db: D1Database, input: unknown, actor: Actor
   if (action === 'retry_extraction') {
     const cases = existing.filter(r => ['government', 'opposition'].includes(r.task)).map(r => r.id);
     await db.batch([audit(db, actor, 'extract', 'response', null, `Retried extraction for ${cases.length} cases`, { ids: cases })]);
-    if (env.GEMINI_API_KEY) waitUntil(extractImportedCases(db, cases, env)); else await extractImportedCases(db, cases, env);
-    return { affected: cases.length, queued: !!env.GEMINI_API_KEY };
+    if (extractorModels(env).length) waitUntil(extractImportedCases(db, cases, env)); else await extractImportedCases(db, cases, env);
+    return { affected: cases.length, queued: extractorModels(env).length > 0 };
   }
   const active = action === 'activate' ? 1 : 0;
   await db.batch([db.prepare('UPDATE responses SET active=? WHERE id IN (SELECT value FROM json_each(?))').bind(active, JSON.stringify(found)),
@@ -178,6 +186,9 @@ export async function updateCatalogRecord(db: D1Database, table: 'systems' | 'to
   if (!before) throw new HttpError(404, 'Record not found');
   const values = Object.entries(parsed).filter(([k]) => k !== 'id');
   const changed = values.filter(([k, v]) => before[k] !== v).map(([k]) => k);
+  if (table === 'systems' && (changed.includes('baseline') || (before.baseline && changed.some(k => !['active','display_name'].includes(k))))) {
+    throw new HttpError(409, 'Model identity is fixed. Register a different model instead.');
+  }
   const noun = table === 'systems' ? 'system' : 'topic', label = String(before.display_name ?? before.motion).slice(0, 120);
   const summary = changed.length === 1 && changed[0] === 'active' ? `${parsed.active ? 'Activated' : 'Deactivated'} ${noun} ${label}` : `Edited ${noun} ${label}${changed.length ? `: ${changed.join(', ')}` : ' (no changes)'}`;
   await db.batch([db.prepare(`UPDATE ${table} SET ${values.map(([k]) => `${k}=?`).join(',')} WHERE id=?`).bind(...values.map(([, v]) => v), recordId),
@@ -311,7 +322,7 @@ export async function exportData(db: D1Database, scope: string, actor: Actor) {
     data = { format: 'parlibench-backup-v1', exported_at, tables: { ...Object.fromEntries(BACKUP_TABLES.map((t, i) => [t, tables[i]])), users } };
   } else {
     const [systems, topics, responses, ai_judges, votes] = await Promise.all([
-      rows(db, 'SELECT id,display_name,provider,model,interface,reasoning,configuration,active FROM systems ORDER BY id'),
+      rows(db, 'SELECT id,display_name,provider,model,interface,reasoning,configuration,active,baseline FROM systems ORDER BY id'),
       rows(db, 'SELECT id,motion,category,active,metadata_json FROM topics ORDER BY id'),
       rows(db, "SELECT id,system_id,topic_id,task,raw_output,display_output,prompt,generated_at,interface,reasoning,configuration,duration_ms,sample,context_id FROM responses WHERE task IN ('government','opposition') ORDER BY rowid"),
       rows(db, 'SELECT id,system_id,display_name,version FROM ai_judges ORDER BY id'),

@@ -1,3 +1,5 @@
+import { fillQueue, roster, type RequestApi } from '../scripts/runner';
+import type { Leaderboard, ArenaMatch } from '../shared/domain';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { Miniflare, Log, LogLevel, convertV4MiniflareOptions } from 'miniflare';
 import { build } from 'esbuild';
@@ -183,8 +185,15 @@ describe('three-capability workflow',()=> {
     expect((await adminGet<{raw_output:string}>(`/admin/responses/${saved.response_id}`)).raw_output).toBe(result().raw_output);
   });
   it('keeps prompt snapshots and reservations safe across concurrent starts and saves',async()=> {
-    const attempts=await Promise.all(Array.from({length:4},()=>request('/admin/runs','POST',slot('government','demo-cedar'),undefined,true)));
-    const accepted:RunClaim[]=[];for(const r of attempts) {if(r.ok) accepted.push(await r.json() as RunClaim);else expect([400,409]).toContain(r.status);}
+    // Miniflare can discard unread bodies while the other requests are still pending.
+    const attempts = await Promise.all(Array.from({length:4}, async () => {
+      const response = await request('/admin/runs','POST',slot('government','demo-cedar'),undefined,true);
+      const body = await response.json();
+      if (response.ok) return body as RunClaim;
+      expect([400,409]).toContain(response.status);
+      return null;
+    }));
+    const accepted = attempts.filter((c): c is RunClaim => c !== null);
     expect(new Set(accepted.map(c=>c.sample)).size).toBe(accepted.length);
     const c=accepted[0];expect(c).toBeTruthy();
     const saves=await Promise.all([request(`/admin/runs/${c.claim_id}/response`,'POST',result(),undefined,true),request(`/admin/runs/${c.claim_id}/response`,'POST',result(),undefined,true)]);
@@ -238,5 +247,59 @@ describe('three-capability workflow',()=> {
     const snapshot=await db.prepare('SELECT context_snapshot FROM arena_assignments WHERE id=?').bind(match.matchup.id).first();
     await parsed(`/admin/responses/${gov}`,'PATCH',{display_output:'Edited Government display.'},undefined,true);
     expect(await db.prepare('SELECT context_snapshot FROM arena_assignments WHERE id=?').bind(match.matchup.id).first()).toEqual(snapshot);
+  });
+});
+
+describe('Base-model cutover and unattended runs', () => {
+  const api: RequestApi = (path, body) => parsed(path, body === undefined ? 'GET' : 'POST', body, founder.token);
+  const { models } = roster([], []);
+  it('keeps earlier votes and snapshots available without using them in new rankings or Arena', async () => {
+    const old = await parsed<{matchup:ArenaMatch}>('/arena/next?task=government','POST',undefined,visitor.token);
+    await parsed(`/judgments/${old.matchup.id}`,'POST',{overall:1},visitor.token);
+    const previous = await parsed<Leaderboard>('/leaderboard');
+    await api('/admin/import',{systems:models});
+    expect((await parsed<Leaderboard>('/leaderboard?scope=archive')).rows).toEqual(previous.rows);
+    expect((await parsed<ArenaMatch>(`/judgments/${old.matchup.id}`,'GET',undefined,visitor.token)).a).toBe(old.matchup.a);
+    expect((await parsed<Leaderboard>('/leaderboard')).rows.map(r => r.id).sort()).toEqual(models.map(m => m.id).sort());
+    expect((await parsed<Leaderboard>('/leaderboard')).comparisons).toBe(0);
+    expect((await parsed<{matchup:null}>('/arena/next','POST',undefined,visitor.token)).matchup).toBeNull();
+    expect((await board()).systems).toHaveLength(2);
+    await expect(api('/admin/import',{systems:[{...models[0], id:'chat', interface:'ChatGPT'}]})).rejects.toThrow('400');
+    expect((await request('/admin/systems/'+models[0].id,'PUT',{...models[0],baseline:0},founder.token)).status).toBe(409);
+  });
+
+  it('releases failed executions, skips open work, and refuses a stale uncovered claim', async () => {
+    const plan = (await api<RunBoard>('/admin/next-run?uncovered=1&system='+models[0].id)).recommendation!;
+    const slot = {...slotOf(plan),uncovered:true};
+    const claim = await api<RunClaim>('/admin/runs',slot);
+    await expect(api('/admin/runs',slot)).rejects.toThrow('409');
+    const model = models[0];
+    await expect(api(`/admin/runs/${claim.claim_id}/response`, result({interface:model.interface, reasoning:model.reasoning, configuration:model.configuration, display_output:'Prepared by GPT.'}))).rejects.toThrow('identity');
+    await expect(fillQueue(api, [models[0]], 1, async other => {
+      if (where(other) === where(claim)) throw new Error('duplicated claim');
+      throw new Error('harness unavailable');
+    })).rejects.toThrow('harness unavailable');
+    expect((await board()).queue.filter(c=>c.system_id === models[0].id).map(c=>c.claim_id)).toEqual([claim.claim_id]);
+    await api(`/admin/runs/${claim.claim_id}/release`,{});
+  });
+
+  it('creates a blinded pair in two runs, then stops after one pass and preserves provenance', async () => {
+    const claims: RunClaim[] = [];
+    const execute = async (claim: RunClaim) => { claims.push(claim); return '  '+blindText+'\n'; };
+    expect(await fillQueue(api, models, 2, execute)).toBe(2);
+    expect(claims[0].rendered_prompt).toBe(claims[1].rendered_prompt);
+    const {matchup} = await parsed<{matchup:ArenaMatch}>('/arena/next','POST',undefined,visitor.token);
+    expect(matchup.a).toBe(blindText);
+    expect(JSON.stringify(matchup)).not.toMatch(/Codex|Claude|demo-|gpt-/);
+    await parsed(`/judgments/${matchup.id}`,'POST',{overall:2},visitor.token);
+    expect((await parsed<Leaderboard>('/leaderboard')).comparisons).toBe(1);
+    const first = claims[0];
+    const stored = await db.prepare('SELECT * FROM responses WHERE id=?').bind('run-'+first.claim_id).first();
+    expect(stored).toMatchObject({raw_output:'  '+blindText+'\n',prompt:first.rendered_prompt,interface:'Codex',reasoning:'high'});
+    await expect(api('/admin/runs',{...slotOf(first),uncovered:true})).rejects.toThrow('409');
+    await fillQueue(api, models, 100, execute);
+    expect(await fillQueue(api, models, 100, execute)).toBe(0);
+    expect(new Set(claims.map(where)).size).toBe(claims.length);
+    expect((await db.prepare('PRAGMA foreign_key_check').all()).results).toEqual([]);
   });
 });
