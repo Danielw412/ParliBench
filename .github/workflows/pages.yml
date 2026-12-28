@@ -11,7 +11,12 @@ jobs:
     environment: github-pages
     steps:
       - uses: actions/checkout@v4
-      - run: curl --fail https://benchmarks.dwng.dev/debate/api/health
+      - name: Check the production Worker before publishing the redirect
+        shell: bash
+        run: |
+          # The custom domain can challenge non-browser clients.
+          curl --fail --silent --show-error https://parlibench-api.danielruoqiao.workers.dev/debate/api/health |
+            jq -e '.status == "ok" and .environment == "production"'
       - run: cp redirect/index.html redirect/404.html
       - uses: actions/upload-pages-artifact@v3
         with:
